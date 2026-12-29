@@ -1,0 +1,13 @@
+{
+  "name": "docthin",
+  "owner": {
+    "name": "tteggu87"
+  },
+  "plugins": [
+    {
+      "name": "docthin",
+      "source": "./",
+      "description": "Slim Paperthin skill subset adapted for DocTology repo-docs workflows."
+    }
+  ]
+}

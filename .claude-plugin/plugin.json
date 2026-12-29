@@ -1,0 +1,27 @@
+{
+  "name": "docthin",
+  "version": "0.1.0",
+  "description": "Slim Paperthin skill subset adapted for DocTology repo-docs workflows.",
+  "skills": [
+    "./skills/depth/readback",
+    "./skills/depth/scopechk",
+    "./skills/depth/factchk",
+    "./skills/depth/elon",
+    "./skills/depth/macrothink",
+    "./skills/depth/crossthink",
+    "./skills/depth/hate",
+    "./skills/depth/whychk",
+    "./skills/depth/sip",
+    "./skills/depth/shower",
+    "./skills/depth/mandela",
+    "./skills/depth/demock",
+    "./skills/depth/debloat",
+    "./skills/depth/re0-style",
+    "./skills/depth/re0",
+    "./skills/depth/detool",
+    "./skills/coil/re0-loop",
+    "./skills/coil/recap0",
+    "./skills/coil/nba",
+    "./skills/mesh/multithink"
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "name": "docthin",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Slim Paperthin skill subset adapted for DocTology repo-docs-intelligence-bootstrap workflows.",
+  "license": "MIT",
+  "scripts": {
+    "test": "node --test \"skills/**/*.test.mjs\"",
+    "check": "node scripts/check.mjs"
+  }
+}

@@ -1,0 +1,142 @@
+#!/usr/bin/env node
+// Zero-dependency validator for docthin skills, manifests, invocation parity, and call DAG.
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { join, posix } from 'node:path';
+
+const ROOT = process.cwd();
+const PERSPECTIVES = ['breadth', 'coil', 'depth', 'mesh'];
+const REQUIRED_SECTIONS = ['Goal', 'Workflow', 'Rules', 'Verification'];
+const WHEN_WINDOW = 150;
+const WHEN_CUE = /(?:\buse (?:it |them )?(?:when|whenever|before|after|right after|for)|^(?:when|whenever|before|after)|\b(?:when|whenever|before))(?:[\s,]+[^\s,.;:]+){2}(?=[\s,.;:])/i;
+
+const problems = [];
+const fail = (file, msg) => problems.push(`${file}: ${msg}`);
+
+function listSkills() {
+  const out = [];
+  for (const p of PERSPECTIVES) {
+    const dir = join(ROOT, 'skills', p);
+    if (!existsSync(dir)) continue;
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const rel = posix.join('skills', p, entry.name);
+      const md = join(ROOT, rel, 'SKILL.md');
+      if (existsSync(md)) out.push({ perspective: p, name: entry.name, rel, md });
+    }
+  }
+  return out.sort((a, b) => a.rel.localeCompare(b.rel));
+}
+
+function parseFrontmatter(text) {
+  const m = text.match(/^---\n([\s\S]*?)\n---\n([\s\S]*)$/);
+  if (!m) return null;
+  const fm = {};
+  for (const line of m[1].split('\n')) {
+    const kv = line.match(/^([a-z0-9-]+):\s*(.*)$/i);
+    if (!kv) continue;
+    let val = kv[2].trim();
+    if (val.startsWith('"') && val.endsWith('"')) val = val.slice(1, -1);
+    fm[kv[1]] = val;
+  }
+  return { fm, body: m[2] };
+}
+
+const skills = listSkills();
+if (skills.length === 0) fail('skills/', 'no skills found');
+
+const laneByName = new Map();
+const bodiesByName = new Map();
+
+for (const s of skills) {
+  const mdRel = `${s.rel}/SKILL.md`;
+  const text = readFileSync(s.md, 'utf8');
+  const parsed = parseFrontmatter(text);
+  if (!parsed) {
+    fail(mdRel, 'missing or invalid YAML frontmatter');
+    continue;
+  }
+  const { fm, body } = parsed;
+  if (fm.name !== s.name) fail(mdRel, `frontmatter name "${fm.name}" does not match directory "${s.name}"`);
+  if (!fm.description) fail(mdRel, 'missing description');
+  else if (fm.description.length > 800) fail(mdRel, `description too long (${fm.description.length} > 800)`);
+  if (text.includes('\u2014')) fail(mdRel, 'contains em dash (U+2014)');
+
+  const userOnly = fm['disable-model-invocation'] === 'true';
+  laneByName.set(s.name, userOnly);
+  bodiesByName.set(s.name, { mdRel, body });
+
+  if (!userOnly && fm.description) {
+    const head = fm.description.slice(0, WHEN_WINDOW) + (fm.description.length > WHEN_WINDOW ? '' : ' ');
+    if (!WHEN_CUE.test(head)) fail(mdRel, `model-invoked description missing trigger cue within first ${WHEN_WINDOW} chars`);
+  }
+
+  for (const sec of REQUIRED_SECTIONS) {
+    if (!new RegExp(`^## ${sec}$`, 'm').test(body)) fail(mdRel, `missing "## ${sec}" section`);
+  }
+
+  const openaiRel = `${s.rel}/agents/openai.yaml`;
+  const openaiPath = join(ROOT, openaiRel);
+  if (!existsSync(openaiPath)) {
+    fail(openaiRel, 'missing Codex agents/openai.yaml');
+  } else {
+    const yml = readFileSync(openaiPath, 'utf8');
+    const yamlUserOnly = /allow_implicit_invocation:\s*false/.test(yml);
+    if (yamlUserOnly !== userOnly) {
+      fail(openaiRel, 'allow_implicit_invocation does not match disable-model-invocation in SKILL.md');
+    }
+  }
+}
+
+// Check Skill tool calls and DAG acyclicity
+const edges = new Map();
+const CALL_RE = /(?:\bcall(?:s|ing|ed)? the Skill tool|\bSkill tool calls?)\b[^.]*/gi;
+for (const [name, { mdRel, body }] of bodiesByName.entries()) {
+  const targets = [];
+  for (const m of body.matchAll(CALL_RE)) {
+    for (const [, target] of m[0].matchAll(/"([a-z0-9-]+)"/g)) {
+      if (!laneByName.has(target)) {
+        fail(mdRel, `calls Skill tool with "${target}", which is not in docthin`);
+      } else if (laneByName.get(target)) {
+        fail(mdRel, `calls Skill tool with user-invoked skill "${target}"`);
+      } else {
+        targets.push(target);
+      }
+    }
+  }
+  edges.set(name, targets);
+}
+
+const visiting = new Set();
+const visited = new Set();
+function dfs(node, trail) {
+  if (visiting.has(node)) {
+    fail('skills/', `cycle detected: ${[...trail, node].join(' -> ')}`);
+    return;
+  }
+  if (visited.has(node)) return;
+  visiting.add(node);
+  for (const next of edges.get(node) || []) dfs(next, [...trail, node]);
+  visiting.delete(node);
+  visited.add(node);
+}
+for (const name of edges.keys()) dfs(name, []);
+
+// Check manifest parity
+const expectedSet = new Set(skills.map((s) => `./${s.rel}`));
+for (const manifestRel of ['.claude-plugin/plugin.json', '.cursor-plugin/plugin.json']) {
+  const p = join(ROOT, manifestRel);
+  if (!existsSync(p)) {
+    fail(manifestRel, 'missing manifest');
+    continue;
+  }
+  const data = JSON.parse(readFileSync(p, 'utf8'));
+  const listed = new Set(data.skills || []);
+  for (const e of expectedSet) if (!listed.has(e)) fail(manifestRel, `missing skill "${e}"`);
+  for (const l of listed) if (!expectedSet.has(l)) fail(manifestRel, `unknown skill "${l}"`);
+}
+
+if (problems.length > 0) {
+  for (const p of problems) console.error(p);
+  process.exit(1);
+}
+console.log(`docthin check ok: ${skills.length} skills, manifests synced, DAG acyclic.`);

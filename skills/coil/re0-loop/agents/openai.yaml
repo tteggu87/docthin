@@ -1,0 +1,4 @@
+interface:
+  display_name: "re0-loop"
+  short_description: "Loop frame, build, drive, distill and decide over repo-docs"
+  default_prompt: "Use $re0-loop to run this project as strategic laps over repo-docs."
