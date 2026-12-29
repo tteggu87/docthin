@@ -135,6 +135,49 @@ for (const manifestRel of ['.claude-plugin/plugin.json', '.cursor-plugin/plugin.
   for (const l of listed) if (!expectedSet.has(l)) fail(manifestRel, `unknown skill "${l}"`);
 }
 
+// Check Claude Code plugin hooks & agents
+const hooksPath = join(ROOT, 'hooks/hooks.json');
+if (existsSync(hooksPath)) {
+  try {
+    const hooksData = JSON.parse(readFileSync(hooksPath, 'utf8'));
+    if (!hooksData || typeof hooksData.hooks !== 'object' || Array.isArray(hooksData.hooks)) {
+      fail('hooks/hooks.json', 'must wrap event map in top-level "hooks" object');
+    } else {
+      for (const [eventName, groups] of Object.entries(hooksData.hooks)) {
+        if (!Array.isArray(groups)) {
+          fail('hooks/hooks.json', `event "${eventName}" must map to an array`);
+          continue;
+        }
+        for (const group of groups) {
+          for (const h of group.hooks || []) {
+            if (typeof h.command === 'string') {
+              for (const m of h.command.matchAll(/\$\{CLAUDE_PLUGIN_ROOT\}\/([^\s"']+)/g)) {
+                if (!existsSync(join(ROOT, m[1]))) {
+                  fail('hooks/hooks.json', `referenced script "${m[1]}" does not exist`);
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  } catch (err) {
+    fail('hooks/hooks.json', `invalid JSON: ${err.message}`);
+  }
+}
+
+const agentsDir = join(ROOT, 'agents');
+if (existsSync(agentsDir)) {
+  for (const entry of readdirSync(agentsDir, { withFileTypes: true })) {
+    if (!entry.isFile() || !entry.name.endsWith('.md')) continue;
+    const rel = posix.join('agents', entry.name);
+    const parsed = parseFrontmatter(readFileSync(join(ROOT, rel), 'utf8'));
+    if (!parsed || !parsed.fm.name || !parsed.fm.description) {
+      fail(rel, 'agent markdown must have YAML frontmatter with name and description');
+    }
+  }
+}
+
 if (problems.length > 0) {
   for (const p of problems) console.error(p);
   process.exit(1);

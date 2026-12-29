@@ -138,11 +138,22 @@ flowchart LR
 ### 설치
 
 **Claude Code / Cursor 플러그인**
-이 저장소 루트에 `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, `.cursor-plugin/plugin.json`이 포함되어 있습니다.
+이 저장소 루트에 `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, `.cursor-plugin/plugin.json`과 Claude Code 전용 훅(`hooks/hooks.json`)·서브에이전트(`agents/repo-docs-reviewer.md`)가 함께 포함되어 있습니다.
 
 ```bash
 git clone https://github.com/tteggu87/docthin.git
+claude --plugin-dir ./docthin
 ```
+
+#### Claude Code 전용 훅 & 리뷰어 서브에이전트 (로컬 최적화)
+`docthin`을 Claude Code 플러그인으로 로드하면 `DocTology`(`repo_docs.py`) 저장소에서만 조용히 동작하는 3종 훅과 독립 리뷰어가 자동 등록됩니다(비 `repo-docs` 저장소나 Fast path 작업에서는 0ms에 가깝게 무음 통과).
+
+| 컴포넌트 | 트리거 | 동작 |
+| --- | --- | --- |
+| `hooks/stop_loop_gate.py` | `Stop` | `state/repo_docs_loop.json`이 `running`일 때만 `loop step --verify-impacted` 실행 (`gate_blocked(4)`면 자동 재개, `stuck_loop(6)`이면 정지 후 `steer` 안내) |
+| `hooks/precommit_gate.py` | `PreToolUse` (`Bash`) | `git commit` 감지 시 `wip:`·`[skip-gate]`·`fast_path`는 통과, **Full path 변경이거나 활성 루프 중일 때만 `gate --verify-finalized` 강제** |
+| `hooks/compact_reorient.py` | `SessionStart` (`compact`) | 컴팩션 직후 `AGENTS.md`·활성 `loop`·영수증 상태를 3줄로 재주입 |
+| `agents/repo-docs-reviewer.md` | `@agent-docthin:repo-docs-reviewer` | `repo_docs.py review-packet` 결과를 새 컨텍스트에서 읽기 전용으로 독립 심사 |
 
 **Codex / `skills.sh` 호환 에이전트**
 각 스킬 디렉터리에 `SKILL.md`와 `agents/openai.yaml`이 함께 들어 있어 `skills/` 하위 폴더를 그대로 연결하거나 설치할 수 있습니다.
@@ -159,7 +170,7 @@ git clone https://github.com/tteggu87/docthin.git
 
 ### 로컬 검증
 
-외부 의존성 없이 Node.js 기본 내장 모듈만으로 20개 스킬의 프런트매터·트리거 문구·`openai.yaml` 동기화·매니페스트 일치·스킬 호출 DAG 무순환성과 번들 스크립트 테스트(83개)를 검증합니다.
+외부 의존성 없이 Node.js 기본 내장 모듈만으로 20개 스킬의 프런트매터·트리거 문구·`openai.yaml` 동기화·매니페스트 일치·스킬 호출 DAG 무순환성·플러그인 훅/에이전트 유효성과 번들 테스트(90개)를 검증합니다.
 
 ```bash
 npm run check

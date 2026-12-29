@@ -85,9 +85,18 @@ git clone https://github.com/tteggu87/docthin.git
 cd docthin
 npm run check
 npm test
+claude --plugin-dir .
 ```
 
-Zero runtime dependencies: `npm run check` validates all 20 skills, trigger windows, invocation parity, manifest sync, and DAG acyclicity; `npm test` runs all 83 bundled script tests (`demock`, `elon`, `re0-style`, `re0`, `multithink`).
+### Claude Code Plugin Hooks & Reviewer Subagent
+Loading `docthin` as a Claude Code plugin automatically registers zero-noise local hooks (silent pass-through outside `repo-docs` repos or on `fast_path` edits) and a read-only reviewer subagent:
+
+- **`hooks/stop_loop_gate.py` (`Stop`)**: Runs `repo_docs.py loop step --verify-impacted` only when `state/repo_docs_loop.json` is `running` (blocks with `retry_context` on exit `4`, yields for human `steer` on `stuck_loop` exit `6`).
+- **`hooks/precommit_gate.py` (`PreToolUse` on `Bash`)**: Intercepts `git commit` — allows `wip:`, `[skip-gate]`, and `fast_path` commits, while enforcing a fresh `gate --verify-finalized` receipt on `full_gate` changes or active loops.
+- **`hooks/compact_reorient.py` (`SessionStart` on `compact`)**: Re-injects active `repo-docs` / loop / receipt state in 3 lines after compaction.
+- **`agents/repo-docs-reviewer.md`**: Independent read-only subagent (`@agent-docthin:repo-docs-reviewer`) for auditing `repo_docs.py review-packet` before `gate --finalize`.
+
+Zero runtime dependencies: `npm run check` validates all 20 skills, trigger windows, invocation parity, manifest sync, DAG acyclicity, and plugin hooks/agents; `npm test` runs all 90 bundled tests (`skills` + `hooks`).
 
 ---
 
