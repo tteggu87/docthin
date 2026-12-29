@@ -35,12 +35,12 @@
 
 ## 왜 docthin인가
 
-| 문제 (원본 45개 전체 설치 시) | `docthin`의 해법 (20개 선별 + 3개 패치) |
+| 문제 (원본 45개 전체 설치 시) | `docthin`의 해법 (20개 선별 + 4개 패치) |
 | --- | --- |
 | `.re0/` 원장(`re0-memo`, `re0-plan`)과 `repo-docs` 메모리가 이중으로 쌓임 | `re0-memo`·`re0-plan`·`ssotize` 등 중복 스킬 25개 제거 |
 | `sip` 리뷰가 `ssotize`를 호출해 `repo-docs`의 `impact`/`drift`와 충돌 | `sip`이 `repo_docs.py review-packet`·`impact`·`drift`와 `demock`을 직접 연동 |
 | `re0-loop`가 별도 `.re0/iteration/` 메모와 4k단어 `re0-work`에 묶여 무거움 | `re0-loop`를 `repo_docs.py loop` 위에 얹어 **실제 표면 Drive + `/hate` + keep/iterate/restart**만 집중 |
-| 복귀 브리핑 `recap0`가 사라진 `re0-memo`를 찾음 | `recap0`가 `docs/evidence/`·`lessons.yaml`·`wiki/_meta/log.md`에서 라이브 상태를 읽도록 패치 |
+| 복귀 브리핑 `recap0`·다음 행동 `nba`가 사라진 `re0-memo`/`re0-work`를 찾음 | `recap0`·`nba`가 `docs/evidence/`·`lessons.yaml`·`wiki/_meta/log.md`·`state/repo_docs_loop.json`에서 라이브 상태를 읽도록 패치 |
 
 ---
 
@@ -69,7 +69,7 @@ flowchart LR
 | 스킬 | 호출 | 설명 |
 | --- | :---: | --- |
 | `readback` | `auto` | 착수 전 이해한 의도·제약·완료 조건을 짧게 되물어 오해를 차단 |
-| `scopechk` | `auto` | 요청 범위를 벗어나는 변경·과잉 설계를 착수 전에 걸러냄 |
+| `scopechk` | `auto` | 스킬·모듈·문서·규칙이 대상 저장소·패키지의 기존 스코프에 속하는지 배치(placement)를 판정 |
 | `factchk` | `auto` | 외부 사실·버전·API·수치 주장을 근거로 검증 |
 | `elon` | `auto` | 요구사항을 의심하고 삭제 → 단순화 → 가속 → 자동화 순으로 군살 제거 |
 
@@ -78,9 +78,9 @@ flowchart LR
 
 | 스킬 | 호출 | 설명 |
 | --- | :---: | --- |
-| `macrothink` | `user` | 당면 문제에서 한 단계 물러나 더 큰 프레임과 레버리지를 탐색 |
-| `multithink` | `user` | 이질적 도메인·관점에서 메커니즘을 차용해 대안 공간을 확장 |
-| `crossthink` | `auto` | 여러 대안을 증거와 반례 기준으로 교차 판정 |
+| `macrothink` | `user` | 당면 방향의 터널 시야를 새 판독 팬아웃으로 점검하거나 더 큰 스케일로 재검토 |
+| `crossthink` | `auto` | 한 프레임에 갇혔을 때 먼 도메인 5개 이상에서 작동하는 메커니즘을 차용해 대안과 깨지는 조건을 도출 |
+| `multithink` | `user` | 이미 수집된 독립 판독 결과를 다수결 없이 인용 증거만으로 교차 판정하고 원문을 보존 (`segments.mjs`) |
 | `whychk` | `user` | 옵션을 고른 직후 문맥 없는 새 세션이 가장 날카로운 빈틈을 1개씩 질문 |
 
 ### 3. 구현 후 리뷰 · 정리 (8)
@@ -105,15 +105,15 @@ flowchart LR
 | `re0-loop` | `auto` | **patched** | `repo-docs loop` 위에 실제 표면 Drive·교훈 승격·`/hate`·Keep/Iterate/Restart 판단을 레이어링 |
 | `recap0` | `auto` | **patched** | 공백 후 복귀 시 라이브 파일·git·`repo-docs` 기록 기반으로 한 화면(25줄) 브리핑 |
 | `hate` | `user` | upstream | 다음 계획의 핵심 가정을 적대적으로 공격해 가장 싼 반증 실험을 설계 |
-| `nba` | `auto` | upstream | 현재 상태에서 레버리지가 가장 큰 단 하나의 다음 행동(Next Best Action) 도출 |
+| `nba` | `auto` | **patched** | `repo-docs` 라이브 상태·루프 기록을 읽고 레버리지가 가장 큰 단 하나의 다음 행동(Next Best Action) 도출 |
 
 ---
 
 ## paperthin 대비 변경점
 
-### 핵심 패치 3종
+### 핵심 패치 4종
 1. **`skills/depth/sip/SKILL.md`**
-   - `repo-docs` 저장소에서는 `repo_docs.py review-packet`을 먼저 실행해 변경 표면과 `completeness_gaps`를 `shower`에 전달합니다.
+   - `repo-docs` 저장소에서는 `repo_docs.py review-packet`을 먼저 실행해 변경 표면과 `completeness_gaps`를 `shower`에 전달하며, Claude Code의 full-gate 변경에서는 읽기 전용 `@agent-docthin:repo-docs-reviewer`로 독립 심사를 위임할 수 있습니다.
    - 제거된 `ssotize` 대신 읽기 전용 `repo_docs.py impact` + `drift`로 문서 일관성·드리프트를 점검합니다(비 `repo-docs` 저장소에서는 인접 문서 대조로 폴백).
    - 라이브 코드·폴백·설정 변경 시 `demock`을 실행해 테스트를 통과하는 가짜 구현을 걸러냅니다.
 2. **`skills/coil/re0-loop/SKILL.md`**
@@ -121,6 +121,8 @@ flowchart LR
    - 전술 체크 루프는 `repo_docs.py loop start/step --verify-impacted`와 `gate --finalize`에 위임하고, 실제 표면 Drive·`/hate` 인간 핸드오프·`keep / iterate / restart` 인라인 판단을 유지합니다.
 3. **`skills/coil/recap0/SKILL.md`**
    - `re0-memo` 조회 부분을 `docs/evidence/`, `intelligence/policies/lessons.yaml`, `wiki/_meta/log.md`로 교체해 `repo-docs` 저장소에서 바로 동작합니다.
+4. **`skills/coil/nba/SKILL.md`**
+   - `re0-memo`·`re0-work` 참조를 제거하고 `docs/plans/`, `docs/CURRENT_STATE.md`, `state/repo_docs_loop.json`, `intelligence/policies/lessons.yaml`, `docs/evidence/`, `wiki/_meta/log.md`를 읽어 `re0-loop` 사이클(`DISTILL`, `FINALIZE / VERSION`, `restart`) 기준으로 단일 다음 행동을 도출합니다.
 
 <details>
 <summary><strong>원본 paperthin(45개)에서 제외한 25개 스킬과 이유 보기</strong></summary>
@@ -146,14 +148,14 @@ claude --plugin-dir ./docthin
 ```
 
 #### Claude Code 전용 훅 & 리뷰어 서브에이전트 (로컬 최적화)
-`docthin`을 Claude Code 플러그인으로 로드하면 `DocTology`(`repo_docs.py`) 저장소에서만 조용히 동작하는 3종 훅과 독립 리뷰어가 자동 등록됩니다(비 `repo-docs` 저장소나 Fast path 작업에서는 0ms에 가깝게 무음 통과).
+`docthin`을 Claude Code 플러그인으로 로드하면 `DocTology`(`repo-docs`) 마커(`docs/CURRENT_STATE.md`, `intelligence/policies/harness.yaml` 등)가 있는 저장소에서만 조용히 동작하는 3종 훅과 읽기 전용 리뷰어가 자동 등록됩니다(비 `repo-docs` 저장소나 Fast path 작업에서는 무음 통과, `hooks/run.mjs`를 통해 macOS/Linux/Windows Python 3을 자동 탐색하며 미설치 시 fail-open).
 
 | 컴포넌트 | 트리거 | 동작 |
 | --- | --- | --- |
-| `hooks/stop_loop_gate.py` | `Stop` | `state/repo_docs_loop.json`이 `running`일 때만 `loop step --verify-impacted` 실행 (`gate_blocked(4)`면 자동 재개, `stuck_loop(6)`이면 정지 후 `steer` 안내) |
-| `hooks/precommit_gate.py` | `PreToolUse` (`Bash`) | `git commit` 감지 시 `wip:`·`[skip-gate]`·`fast_path`는 통과, **Full path 변경이거나 활성 루프 중일 때만 `gate --verify-finalized` 강제** |
-| `hooks/compact_reorient.py` | `SessionStart` (`compact`) | 컴팩션 직후 `AGENTS.md`·활성 `loop`·영수증 상태를 3줄로 재주입 |
-| `agents/repo-docs-reviewer.md` | `@agent-docthin:repo-docs-reviewer` | `repo_docs.py review-packet` 결과를 새 컨텍스트에서 읽기 전용으로 독립 심사 |
+| `hooks/stop_loop_gate.py` | `Stop` (`timeout: 130s`) | `state/repo_docs_loop.json`이 `running`일 때만 `loop step --verify-impacted` 실행 (`gate_blocked(4)`면 자동 재개, `stuck_loop(6)`·`max_rounds` 초과·라운드 정체 시 정지 후 `steer` 안내) |
+| `hooks/precommit_gate.py` | `PreToolUse` (`Bash`, `timeout: 100s`) | `git commit`(따옴표 포함 `-C` 경로 포함) 감지 시 인라인/HEREDOC `wip:`·`[skip-gate]`·`fast_path`는 통과, **Full path 변경이거나 활성 루프 중일 때만 `gate --verify-finalized` 강제** |
+| `hooks/compact_reorient.py` | `SessionStart` (`compact`, `timeout: 15s`) | 컴팩션 직후 `AGENTS.md`·`docs/CURRENT_STATE.md`·활성 `loop`·영수증 상태를 3줄 이내로 재주입 |
+| `agents/repo-docs-reviewer.md` | `@agent-docthin:repo-docs-reviewer` | `disallowedTools`로 쓰기 도구가 차단된 새 컨텍스트에서 `repo_docs.py review-packet` 결과를 독립 심사 |
 
 **Codex / `skills.sh` 호환 에이전트**
 각 스킬 디렉터리에 `SKILL.md`와 `agents/openai.yaml`이 함께 들어 있어 `skills/` 하위 폴더를 그대로 연결하거나 설치할 수 있습니다.
@@ -170,7 +172,7 @@ claude --plugin-dir ./docthin
 
 ### 로컬 검증
 
-외부 의존성 없이 Node.js 기본 내장 모듈만으로 20개 스킬의 프런트매터·트리거 문구·`openai.yaml` 동기화·매니페스트 일치·스킬 호출 DAG 무순환성·플러그인 훅/에이전트 유효성과 번들 테스트(90개)를 검증합니다.
+외부 의존성 없이 Node.js 20+와 Python 3 표준 라이브러리만으로 20개 스킬의 프런트매터·트리거 문구·`openai.yaml` 동기화·매니페스트 일치·스킬 호출 DAG 무순환성·플러그인 훅/에이전트 유효성과 번들 테스트(92개)를 검증합니다.
 
 ```bash
 npm run check
@@ -181,7 +183,7 @@ npm test
 
 ## 업스트림 동기화
 
-패치된 3개 스킬(`sip`, `re0-loop`, `recap0`)을 제외한 나머지 17개 스킬은 원본 [LilMGenius/paperthin](https://github.com/LilMGenius/paperthin)에서 그대로 최신화할 수 있습니다.
+패치된 4개 스킬(`sip`, `re0-loop`, `recap0`, `nba`)을 제외한 나머지 16개 스킬은 원본 [LilMGenius/paperthin](https://github.com/LilMGenius/paperthin)에서 그대로 최신화할 수 있습니다.
 
 ```bash
 git remote add upstream https://github.com/LilMGenius/paperthin.git

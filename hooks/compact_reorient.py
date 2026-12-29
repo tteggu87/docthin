@@ -14,9 +14,11 @@ def main():
     if not _locate.is_repo_docs_project(project_dir):
         return 0
 
-    lines = [
-        "[docthin / repo-docs] Active repository memory: read AGENTS.md and docs/CURRENT_STATE.md before major edits."
-    ]
+    if (project_dir / "docs" / "CURRENT_STATE.md").is_file():
+        intro = "[docthin / repo-docs] Active repository memory: read AGENTS.md and docs/CURRENT_STATE.md before major edits."
+    else:
+        intro = "[docthin / repo-docs] Active repository memory: read AGENTS.md before major edits."
+    lines = [intro]
 
     loop_state = _locate.read_loop_state(project_dir)
     if loop_state:

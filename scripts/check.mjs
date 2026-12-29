@@ -150,6 +150,9 @@ if (existsSync(hooksPath)) {
         }
         for (const group of groups) {
           for (const h of group.hooks || []) {
+            if (h.timeout !== undefined && (typeof h.timeout !== 'number' || !Number.isFinite(h.timeout) || h.timeout <= 0)) {
+              fail('hooks/hooks.json', `event "${eventName}" hook has invalid timeout: ${h.timeout}`);
+            }
             if (typeof h.command === 'string') {
               for (const m of h.command.matchAll(/\$\{CLAUDE_PLUGIN_ROOT\}\/([^\s"']+)/g)) {
                 if (!existsSync(join(ROOT, m[1]))) {

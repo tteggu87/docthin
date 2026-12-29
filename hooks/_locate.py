@@ -39,7 +39,18 @@ def resolve_project_dir(hook_input):
 
 def is_repo_docs_project(project_dir):
     """Fast check for a Repo Docs-managed repository (zero subprocess overhead)."""
-    return (project_dir / "AGENTS.md").is_file() and (project_dir / "docs").is_dir()
+    if not ((project_dir / "AGENTS.md").is_file() and (project_dir / "docs").is_dir()):
+        return False
+    markers = (
+        project_dir / "docs" / "CURRENT_STATE.md",
+        project_dir / "docs" / "repo-map",
+        project_dir / "intelligence" / "policies" / "harness.yaml",
+        project_dir / "intelligence" / "policies" / "lessons.yaml",
+        project_dir / "state" / "repo_docs_loop.json",
+        project_dir / "state" / "repo_docs_finalize.json",
+        project_dir / ".agents" / "skills" / SKILL_REL,
+    )
+    return any(marker.exists() for marker in markers)
 
 
 def find_repo_docs_cli(project_dir):

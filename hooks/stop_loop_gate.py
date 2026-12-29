@@ -38,6 +38,24 @@ def main():
     if not cli_path:
         return 0
 
+    stop_hook_active = bool(hook_input.get("stop_hook_active"))
+    before_rounds = loop_state.get("rounds_used")
+    max_rounds = loop_state.get("max_rounds")
+    if (
+        stop_hook_active
+        and isinstance(before_rounds, int)
+        and isinstance(max_rounds, int)
+        and max_rounds > 0
+        and before_rounds >= max_rounds
+    ):
+        print(json.dumps({
+            "systemMessage": (
+                f"repo-docs loop reached max_rounds ({before_rounds}/{max_rounds}) while still running. "
+                "Stopping to avoid an infinite hook loop; inspect `repo_docs.py loop status`."
+            )
+        }))
+        return 0
+
     code, payload, _stderr = _locate.run_repo_docs(
         cli_path,
         project_dir,
@@ -45,6 +63,16 @@ def main():
     )
 
     if code == 4:
+        if stop_hook_active and isinstance(before_rounds, int):
+            after_state = _locate.read_loop_state(project_dir) or {}
+            if after_state.get("rounds_used") == before_rounds:
+                print(json.dumps({
+                    "systemMessage": (
+                        "repo-docs loop step returned gate_blocked (4) without advancing rounds_used. "
+                        "Stopping to avoid an infinite hook loop; inspect `repo_docs.py loop status`."
+                    )
+                }))
+                return 0
         # Gate blocked but retryable: instruct Claude to continue fixing in-session.
         print(json.dumps({
             "decision": "block",

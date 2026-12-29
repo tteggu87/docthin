@@ -7,13 +7,18 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _locate  # noqa: E402
 
+_ARG = r"""(?:"[^"]*"|'[^']*'|\S+)"""
 GIT_COMMIT_RE = re.compile(
-    r"(?:^|[;&|]\s*|\$\(\s*)git(?:\s+-C\s+\S+|\s+--git-dir(?:=|\s+)\S+|\s+--work-tree(?:=|\s+)\S+|\s+-c\s+\S+)*\s+commit\b"
+    rf"(?:^|[;&|]\s*|\$\(\s*)git(?:\s+-C\s+{_ARG}|\s+--git-dir(?:=|\s+){_ARG}|\s+--work-tree(?:=|\s+){_ARG}|\s+-c\s+{_ARG})*\s+commit\b"
 )
 NON_COMMIT_FLAGS_RE = re.compile(r"\s(?:--help|-h|--dry-run)\b")
 SKIP_GATE_RE = re.compile(r"\[skip-gate\]", re.IGNORECASE)
 WIP_MSG_RE = re.compile(
     r"""(?:-m|--message)(?:=|\s+)["']?\s*(?:wip(?:\s*:|\s|$))""",
+    re.IGNORECASE,
+)
+WIP_HEREDOC_RE = re.compile(
+    r"""<<-?\s*['"]?[A-Za-z0-9_]+['"]?[^\n]*\r?\n(?:[ \t]*\r?\n)*[ \t]*wip(?:\s*:|\s|$)""",
     re.IGNORECASE,
 )
 
@@ -29,7 +34,11 @@ def is_git_commit_command(command):
 
 
 def is_wip_or_bypass(command):
-    return bool(SKIP_GATE_RE.search(command) or WIP_MSG_RE.search(command))
+    return bool(
+        SKIP_GATE_RE.search(command)
+        or WIP_MSG_RE.search(command)
+        or WIP_HEREDOC_RE.search(command)
+    )
 
 
 def main():

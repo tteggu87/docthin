@@ -14,7 +14,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
       - name: Validate skills, manifests, and DAG
         run: npm run check
-      - name: Run bundled skill tests
+      - name: Run bundled skill and hook tests
         run: npm test
