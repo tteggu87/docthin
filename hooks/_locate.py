@@ -41,16 +41,20 @@ def is_repo_docs_project(project_dir):
     """Fast check for a Repo Docs-managed repository (zero subprocess overhead)."""
     if not ((project_dir / "AGENTS.md").is_file() and (project_dir / "docs").is_dir()):
         return False
-    markers = (
+    file_markers = (
         project_dir / "docs" / "CURRENT_STATE.md",
-        project_dir / "docs" / "repo-map",
         project_dir / "intelligence" / "policies" / "harness.yaml",
         project_dir / "intelligence" / "policies" / "lessons.yaml",
         project_dir / "state" / "repo_docs_loop.json",
         project_dir / "state" / "repo_docs_finalize.json",
         project_dir / ".agents" / "skills" / SKILL_REL,
     )
-    return any(marker.exists() for marker in markers)
+    dir_markers = (
+        project_dir / "docs" / "repo-map",
+    )
+    return any(marker.is_file() for marker in file_markers) or any(
+        marker.is_dir() for marker in dir_markers
+    )
 
 
 def find_repo_docs_cli(project_dir):

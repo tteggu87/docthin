@@ -1,60 +1,321 @@
 #!/usr/bin/env python3
 """Claude Code PreToolUse(Bash) hook: enforces fresh finalize receipt on Full-path git commits."""
 import re
+import shlex
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _locate  # noqa: E402
 
-_ARG = r"""(?:"[^"]*"|'[^']*'|\S+)"""
-GIT_COMMIT_RE = re.compile(
-    rf"(?:^|[;&|]\s*|\$\(\s*)git(?:\s+-C\s+{_ARG}|\s+--git-dir(?:=|\s+){_ARG}|\s+--work-tree(?:=|\s+){_ARG}|\s+-c\s+{_ARG})*\s+commit\b"
-)
-NON_COMMIT_FLAGS_RE = re.compile(r"\s(?:--help|-h|--dry-run)\b")
+ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+HEREDOC_START_RE = re.compile(r"<<(-?)\s*(?:'([^']+)'|\"([^\"]+)\"|([A-Za-z0-9_]+))")
 SKIP_GATE_RE = re.compile(r"\[skip-gate\]", re.IGNORECASE)
 WIP_MSG_RE = re.compile(
     r"""(?:-m|--message)(?:=|\s+)["']?\s*(?:wip(?:\s*:|\s|$))""",
     re.IGNORECASE,
 )
 WIP_HEREDOC_RE = re.compile(
-    r"""<<-?\s*['"]?[A-Za-z0-9_]+['"]?[^\n]*\r?\n(?:[ \t]*\r?\n)*[ \t]*wip(?:\s*:|\s|$)""",
+    r"""(?:-m|--message)(?:=|\s+)[^\n]*<<-?\s*['"]?[A-Za-z0-9_]+['"]?[^\n]*\r?\n(?:[ \t]*\r?\n)*[ \t]*wip(?:\s*:|\s|$)""",
     re.IGNORECASE,
 )
+GIT_VALUE_FLAGS = {
+    "-C",
+    "-c",
+    "--git-dir",
+    "--work-tree",
+    "--namespace",
+    "--config-env",
+    "--super-prefix",
+    "--exec-path",
+}
+NON_COMMIT_FLAGS = {"-h", "--help", "--dry-run"}
+
+
+def _unquote(token):
+    if len(token) >= 2 and token[0] == token[-1] and token[0] in ("'", '"'):
+        return token[1:-1]
+    return token
+
+
+def split_shell_commands(command):
+    """Split a Bash command string into top-level command segments respecting quotes, $(...), and heredocs."""
+    if not command or not isinstance(command, str):
+        return []
+
+    segments = []
+    buf = []
+    pending_heredocs = []  # list of (delimiter, strip_tabs)
+    in_single = False
+    in_double = False
+    subshell_depth = 0
+    i = 0
+    n = len(command)
+
+    def flush():
+        seg = "".join(buf).strip()
+        if seg:
+            segments.append(seg)
+        buf.clear()
+
+    def consume_heredocs(pos):
+        while pending_heredocs and pos < n:
+            delim, strip_tabs = pending_heredocs.pop(0)
+            while pos < n:
+                nl = command.find("\n", pos)
+                if nl == -1:
+                    line = command[pos:]
+                    pos = n
+                else:
+                    line = command[pos : nl + 1]
+                    pos = nl + 1
+                buf.append(line)
+                check = line.rstrip("\r\n")
+                if strip_tabs:
+                    check = check.lstrip("\t")
+                if check == delim:
+                    break
+        return pos
+
+    while i < n:
+        ch = command[i]
+
+        if in_single:
+            buf.append(ch)
+            if ch == "'":
+                in_single = False
+            i += 1
+            continue
+
+        if in_double:
+            if ch == "\\" and i + 1 < n:
+                buf.append(command[i : i + 2])
+                i += 2
+                continue
+            if ch == "$" and i + 1 < n and command[i + 1] == "(":
+                buf.append("$(")
+                subshell_depth += 1
+                i += 2
+                continue
+            if subshell_depth > 0 and ch == "<" and i + 1 < n and command[i + 1] == "<":
+                m = HEREDOC_START_RE.match(command, i)
+                if m:
+                    delim = m.group(2) or m.group(3) or m.group(4)
+                    pending_heredocs.append((delim, m.group(1) == "-"))
+                    buf.append(m.group(0))
+                    i = m.end()
+                    continue
+            if subshell_depth > 0 and ch == "\n" and pending_heredocs:
+                buf.append(ch)
+                i = consume_heredocs(i + 1)
+                continue
+            if ch == "(" and subshell_depth > 0:
+                buf.append(ch)
+                subshell_depth += 1
+                i += 1
+                continue
+            if ch == ")" and subshell_depth > 0:
+                buf.append(ch)
+                subshell_depth -= 1
+                i += 1
+                continue
+            buf.append(ch)
+            if ch == '"' and subshell_depth == 0:
+                in_double = False
+            i += 1
+            continue
+
+        # Unquoted context (may still be inside $(...))
+        if ch == "\\" and i + 1 < n:
+            buf.append(command[i : i + 2])
+            i += 2
+            continue
+        if ch == "'":
+            in_single = True
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == '"':
+            in_double = True
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == "$" and i + 1 < n and command[i + 1] == "(":
+            buf.append("$(")
+            subshell_depth += 1
+            i += 2
+            continue
+        if ch == "(" and subshell_depth > 0:
+            buf.append(ch)
+            subshell_depth += 1
+            i += 1
+            continue
+        if ch == ")" and subshell_depth > 0:
+            buf.append(ch)
+            subshell_depth -= 1
+            i += 1
+            continue
+
+        if ch == "<" and i + 1 < n and command[i + 1] == "<":
+            m = HEREDOC_START_RE.match(command, i)
+            if m:
+                delim = m.group(2) or m.group(3) or m.group(4)
+                pending_heredocs.append((delim, m.group(1) == "-"))
+                buf.append(m.group(0))
+                i = m.end()
+                continue
+
+        if ch == "\n":
+            buf.append(ch)
+            i = consume_heredocs(i + 1)
+            if subshell_depth == 0:
+                flush()
+            continue
+
+        if subshell_depth == 0:
+            if ch == "#" and (not buf or buf[-1].isspace()):
+                # Shell comment to end of line
+                nl = command.find("\n", i)
+                if nl == -1:
+                    break
+                i = nl
+                continue
+
+            if ch in (";", "|", "&"):
+                if i + 1 < n and command[i + 1] == ch:
+                    i += 2
+                else:
+                    i += 1
+                flush()
+                continue
+
+        buf.append(ch)
+        i += 1
+
+    flush()
+    return segments
+
+
+def _tokenize_segment(segment):
+    try:
+        return shlex.split(segment, posix=True)
+    except ValueError:
+        raw = re.findall(r'"[^"]*"|\'[^\']*\'|\S+', segment)
+        return [_unquote(t) for t in raw]
+
+
+def _parse_git_commit_segment(segment):
+    """Return {'c_paths': [...], 'commit_args': [...], 'segment': segment} if segment invokes git commit, else None."""
+    tokens = _tokenize_segment(segment)
+    idx = 0
+    while idx < len(tokens):
+        tok = tokens[idx]
+        if ENV_ASSIGN_RE.match(tok) or tok in ("command", "env"):
+            idx += 1
+            continue
+        break
+
+    if idx >= len(tokens):
+        return None
+
+    cmd_name = Path(tokens[idx]).name.lower()
+    if cmd_name not in ("git", "git.exe"):
+        return None
+    idx += 1
+
+    c_paths = []
+    while idx < len(tokens):
+        tok = tokens[idx]
+        if tok == "--":
+            return None
+        if tok == "-C":
+            if idx + 1 >= len(tokens):
+                return None
+            c_paths.append(tokens[idx + 1])
+            idx += 2
+            continue
+        if tok.startswith("-C") and len(tok) > 2:
+            c_paths.append(tok[2:])
+            idx += 1
+            continue
+        if tok in GIT_VALUE_FLAGS:
+            idx += 2
+            continue
+        if tok.startswith("-"):
+            idx += 1
+            continue
+        if tok == "commit":
+            commit_args = tokens[idx + 1 :]
+            for arg in commit_args:
+                if arg == "--":
+                    break
+                if arg in NON_COMMIT_FLAGS:
+                    return None
+            return {
+                "c_paths": c_paths,
+                "commit_args": commit_args,
+                "segment": segment,
+            }
+        return None
+
+    return None
+
+
+def _is_segment_wip_or_bypass(parsed):
+    segment = parsed["segment"]
+    if SKIP_GATE_RE.search(segment):
+        return True
+    if WIP_MSG_RE.search(segment) or WIP_HEREDOC_RE.search(segment):
+        return True
+
+    args = parsed["commit_args"]
+    for i, arg in enumerate(args):
+        if arg == "--":
+            break
+        msg = None
+        if arg in ("-m", "--message") and i + 1 < len(args):
+            msg = args[i + 1]
+        elif arg.startswith("--message="):
+            msg = arg.split("=", 1)[1]
+        elif arg.startswith("-m") and len(arg) > 2:
+            msg = arg[2:]
+        if msg is not None:
+            if SKIP_GATE_RE.search(msg):
+                return True
+            first_nonempty = next((ln.strip() for ln in msg.splitlines() if ln.strip()), "")
+            if re.match(r"^wip(?:\s*:|\s|$)", first_nonempty, re.IGNORECASE):
+                return True
+    return False
+
+
+def find_gated_git_commits(command, base_dir):
+    """Return list of target Path directories for non-bypassed git commit invocations in command."""
+    targets = []
+    for segment in split_shell_commands(command):
+        parsed = _parse_git_commit_segment(segment)
+        if not parsed:
+            continue
+        if _is_segment_wip_or_bypass(parsed):
+            continue
+        target_dir = base_dir
+        for c_path in parsed["c_paths"]:
+            if not c_path:
+                continue
+            target_dir = (target_dir / Path(c_path).expanduser()).resolve()
+        targets.append(target_dir)
+    return targets
 
 
 def is_git_commit_command(command):
-    if not command or not isinstance(command, str):
-        return False
-    if not GIT_COMMIT_RE.search(command):
-        return False
-    if NON_COMMIT_FLAGS_RE.search(command):
-        return False
-    return True
+    return any(_parse_git_commit_segment(seg) is not None for seg in split_shell_commands(command))
 
 
 def is_wip_or_bypass(command):
-    return bool(
-        SKIP_GATE_RE.search(command)
-        or WIP_MSG_RE.search(command)
-        or WIP_HEREDOC_RE.search(command)
-    )
+    commits = [p for p in (_parse_git_commit_segment(seg) for seg in split_shell_commands(command)) if p]
+    return bool(commits) and all(_is_segment_wip_or_bypass(p) for p in commits)
 
 
-def main():
-    hook_input = _locate.read_hook_input()
-    tool_name = hook_input.get("tool_name")
-    if tool_name and tool_name != "Bash":
-        return 0
-
-    tool_input = hook_input.get("tool_input") or {}
-    command = tool_input.get("command") if isinstance(tool_input, dict) else ""
-    if not is_git_commit_command(command):
-        return 0
-    if is_wip_or_bypass(command):
-        return 0
-
-    project_dir = _locate.resolve_project_dir(hook_input)
+def _check_project_commit_gate(project_dir):
     if not _locate.is_repo_docs_project(project_dir):
         return 0
     cli_path = _locate.find_repo_docs_cli(project_dir)
@@ -107,6 +368,30 @@ def main():
         "or include `wip:` / `[skip-gate]` in the commit message for a local checkpoint.\n"
     )
     return 2
+
+
+def main():
+    hook_input = _locate.read_hook_input()
+    tool_name = hook_input.get("tool_name")
+    if tool_name and tool_name != "Bash":
+        return 0
+
+    tool_input = hook_input.get("tool_input") or {}
+    command = tool_input.get("command") if isinstance(tool_input, dict) else ""
+    base_dir = _locate.resolve_project_dir(hook_input)
+    targets = find_gated_git_commits(command, base_dir)
+    if not targets:
+        return 0
+
+    seen = set()
+    for target_dir in targets:
+        if target_dir in seen:
+            continue
+        seen.add(target_dir)
+        rc = _check_project_commit_gate(target_dir)
+        if rc != 0:
+            return rc
+    return 0
 
 
 if __name__ == "__main__":

@@ -92,21 +92,23 @@ claude --plugin-dir .
 ### Claude Code Plugin Hooks & Reviewer Subagent
 Loading `docthin` as a Claude Code plugin automatically registers zero-noise local hooks (strictly gated on `repo-docs` markers such as `docs/CURRENT_STATE.md` or `intelligence/policies/harness.yaml`, invoked cross-platform via `hooks/run.mjs`, fail-open if Python 3 is unavailable) and a read-only reviewer subagent:
 
-- **`hooks/stop_loop_gate.py` (`Stop`, `timeout: 130s`)**: Runs `repo_docs.py loop step --verify-impacted` only when `state/repo_docs_loop.json` is `running` (blocks with `retry_context` on exit `4`, yields for human `steer` on `stuck_loop` exit `6` or when `stop_hook_active` hits `max_rounds` / stalls).
-- **`hooks/precommit_gate.py` (`PreToolUse` on `Bash`, `timeout: 100s`)**: Intercepts `git commit` (including quoted `-C` paths) — allows inline/HEREDOC `wip:`, `[skip-gate]`, and `fast_path` commits, while enforcing a fresh `gate --verify-finalized` receipt on `full_gate` changes or active loops.
+- **`hooks/stop_loop_gate.py` (`Stop`, `timeout: 130s`)**: Runs `repo_docs.py loop step --verify-impacted` only when `state/repo_docs_loop.json` is `running` (blocks with `retry_context` on exit `4`, yields for human `steer` on `stuck_loop` exit `6` or when `stop_hook_active` hits `max_rounds` / stalls while still blocked).
+- **`hooks/precommit_gate.py` (`PreToolUse` on `Bash`, `timeout: 100s`)**: Parses shell segments (multiline, global flags, and `git -C` target directories) — allows inline/HEREDOC `wip:`, `[skip-gate]`, and `fast_path` commits, while enforcing a fresh `gate --verify-finalized` receipt on `full_gate` changes or active loops.
 - **`hooks/compact_reorient.py` (`SessionStart` on `compact`, `timeout: 15s`)**: Re-injects active `repo-docs` / loop / receipt state in up to 3 lines after compaction.
-- **`agents/repo-docs-reviewer.md`**: Independent read-only subagent (`@agent-docthin:repo-docs-reviewer`, enforced via `disallowedTools`) for auditing `repo_docs.py review-packet` before `gate --finalize`.
+- **`agents/repo-docs-reviewer.md`**: Independent reviewer subagent (`@agent-docthin:repo-docs-reviewer`) blocking direct file-write tools (`Edit`, `Write`, `NotebookEdit`) via `disallowedTools` and restricting `Bash` to read-only commands by policy when auditing `repo_docs.py review-packet` before `gate --finalize`.
 
-Zero runtime dependencies (Node.js 20+ and Python 3 stdlib for hooks): `npm run check` validates all 20 skills, trigger windows, invocation parity, manifest sync, DAG acyclicity, and plugin hooks/agents; `npm test` runs all 92 bundled tests (`skills` + `hooks`).
+Zero runtime dependencies (Node.js 20+ and Python 3 stdlib for hooks): `npm run check` validates all 20 skills, trigger windows, invocation parity, manifest sync, DAG acyclicity, and plugin hooks/agents; `npm test` runs all 95 bundled tests (`skills` + `hooks`).
 
 ---
 
 ## Syncing upstream
 
+All 16 unpatched skills (every skill except `sip`, `re0-loop`, `recap0`, and `nba`) can be pulled directly from [LilMGenius/paperthin](https://github.com/LilMGenius/paperthin):
+
 ```bash
 git remote add upstream https://github.com/LilMGenius/paperthin.git
 git fetch upstream main
-git checkout upstream/main -- skills/depth/<skill-name>
+git checkout upstream/main -- skills/<perspective>/<skill-name> # e.g. skills/depth/demock, skills/mesh/multithink
 npm run check && npm test
 ```
 

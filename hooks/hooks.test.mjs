@@ -8,12 +8,22 @@ import { join, resolve } from 'node:path';
 const HOOKS_DIR = resolve('hooks');
 const RUNNER = join(HOOKS_DIR, 'run.mjs');
 
-function makeTempRepo({ withRepoDocs = true, withMarker = true, loopState = null, receipt = false } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), 'docthin-hook-test-'));
+function makeTempRepo({
+  withRepoDocs = true,
+  withMarker = true,
+  withHarnessOnly = false,
+  loopState = null,
+  receipt = false,
+  prefix = 'docthin-hook-test-',
+} = {}) {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
   if (withRepoDocs) {
     writeFileSync(join(dir, 'AGENTS.md'), '# Agents\n');
     mkdirSync(join(dir, 'docs'), { recursive: true });
-    if (withMarker) {
+    if (withHarnessOnly) {
+      mkdirSync(join(dir, 'intelligence', 'policies'), { recursive: true });
+      writeFileSync(join(dir, 'intelligence', 'policies', 'harness.yaml'), 'version: 1\n');
+    } else if (withMarker) {
       writeFileSync(join(dir, 'docs', 'CURRENT_STATE.md'), '# Current State\n');
     }
   }
@@ -81,6 +91,23 @@ describe('docthin Claude Code hooks', () => {
     }
   });
 
+  it('hooks/run.mjs fails open silently when no Python 3 runtime is on PATH', () => {
+    const dir = makeTempRepo({ withRepoDocs: true });
+    try {
+      const res = spawnSync(process.execPath, [RUNNER, join(HOOKS_DIR, 'compact_reorient.py')], {
+        input: JSON.stringify({ cwd: dir }),
+        cwd: dir,
+        env: { PATH: '', CLAUDE_PROJECT_DIR: dir },
+        encoding: 'utf8',
+      });
+      assert.equal(res.status, 0);
+      assert.equal(res.stdout.trim(), '');
+      assert.equal(res.stderr.trim(), '');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('stop_loop_gate exits 0 silently when no active loop session exists', () => {
     const dir = makeTempRepo({ withRepoDocs: true });
     try {
@@ -100,7 +127,8 @@ describe('docthin Claude Code hooks', () => {
     try {
       const cliBlocked = makeMockCli(
         dir,
-        'print(json.dumps({"data":{"continuation":{"content":"Fix failing test_api"}}})); sys.exit(4)'
+        'print(json.dumps({"data":{"continuation":{"content":"Fix failing test_api"}}})); sys.exit(4)',
+        'mock_blocked.py'
       );
       const res4 = runHook('stop_loop_gate.py', { cwd: dir }, { cwd: dir, env: { REPO_DOCS_CLI: cliBlocked } });
       assert.equal(res4.status, 0);
@@ -110,7 +138,8 @@ describe('docthin Claude Code hooks', () => {
 
       const cliStuck = makeMockCli(
         dir,
-        'print(json.dumps({"data":{"loop_state":"stuck"}})); sys.exit(6)'
+        'print(json.dumps({"data":{"loop_state":"stuck"}})); sys.exit(6)',
+        'mock_stuck.py'
       );
       const res6 = runHook('stop_loop_gate.py', { cwd: dir }, { cwd: dir, env: { REPO_DOCS_CLI: cliStuck } });
       assert.equal(res6.status, 0);
@@ -122,19 +151,39 @@ describe('docthin Claude Code hooks', () => {
     }
   });
 
-  it('stop_loop_gate yields instead of looping infinitely when stop_hook_active hits max_rounds or stalls', () => {
+  it('stop_loop_gate yields when stop_hook_active hits max_rounds (rounds_used or round) or stalls, while allowing a passing final round', () => {
     const dirMax = makeTempRepo({
       withRepoDocs: true,
       loopState: { loop_state: 'running', goal: 'verify api', rounds_used: 3, max_rounds: 3 },
+    });
+    const dirRoundKey = makeTempRepo({
+      withRepoDocs: true,
+      loopState: { loop_state: 'running', goal: 'verify api', round: 3, max_rounds: 3 },
     });
     const dirStall = makeTempRepo({
       withRepoDocs: true,
       loopState: { loop_state: 'running', goal: 'verify api', rounds_used: 1, max_rounds: 3 },
     });
     try {
+      const cliPass = makeMockCli(
+        dirMax,
+        'print(json.dumps({"data":{"loop_state":"ready_to_finalize"}})); sys.exit(0)',
+        'mock_pass.py'
+      );
+      const resPass = runHook(
+        'stop_loop_gate.py',
+        { cwd: dirMax, stop_hook_active: true },
+        { cwd: dirMax, env: { REPO_DOCS_CLI: cliPass } }
+      );
+      assert.equal(resPass.status, 0);
+      const outPass = JSON.parse(resPass.stdout);
+      assert.equal(outPass.decision, undefined);
+      assert.match(outPass.systemMessage, /ready_to_finalize/);
+
       const cliBlocked = makeMockCli(
         dirMax,
-        'print(json.dumps({"data":{"continuation":{"content":"Still broken"}}})); sys.exit(4)'
+        'print(json.dumps({"data":{"continuation":{"content":"Still broken"}}})); sys.exit(4)',
+        'mock_blocked.py'
       );
       const resMax = runHook(
         'stop_loop_gate.py',
@@ -145,6 +194,16 @@ describe('docthin Claude Code hooks', () => {
       const outMax = JSON.parse(resMax.stdout);
       assert.equal(outMax.decision, undefined);
       assert.match(outMax.systemMessage, /max_rounds/);
+
+      const resRoundKey = runHook(
+        'stop_loop_gate.py',
+        { cwd: dirRoundKey, stop_hook_active: true },
+        { cwd: dirRoundKey, env: { REPO_DOCS_CLI: cliBlocked } }
+      );
+      assert.equal(resRoundKey.status, 0);
+      const outRoundKey = JSON.parse(resRoundKey.stdout);
+      assert.equal(outRoundKey.decision, undefined);
+      assert.match(outRoundKey.systemMessage, /max_rounds/);
 
       const cliNoAdvance = makeMockCli(
         dirStall,
@@ -158,9 +217,10 @@ describe('docthin Claude Code hooks', () => {
       assert.equal(resStall.status, 0);
       const outStall = JSON.parse(resStall.stdout);
       assert.equal(outStall.decision, undefined);
-      assert.match(outStall.systemMessage, /without advancing rounds_used/);
+      assert.match(outStall.systemMessage, /without advancing round count/);
     } finally {
       rmSync(dirMax, { recursive: true, force: true });
+      rmSync(dirRoundKey, { recursive: true, force: true });
       rmSync(dirStall, { recursive: true, force: true });
     }
   });
@@ -184,8 +244,10 @@ describe('docthin Claude Code hooks', () => {
       );
       for (const command of [
         'git status',
+        'echo "git commit -m fake"',
+        'git commit --dry-run -m "feat: dry run"',
         'git commit -m "wip: checkpoint"',
-        'git commit -m "$(cat <<\'EOF\'\nwip: checkpoint via heredoc\n\nCo-Authored-By: Claude\nEOF\n)"',
+        'git commit -m "$(cat <<\'EOF\'\nwip: checkpoint (1) with parens\n\n1) item one\nCo-Authored-By: Claude\nEOF\n)"',
         'git commit -m "feat: partial [skip-gate]"',
       ]) {
         const res = runHook(
@@ -207,7 +269,7 @@ describe('docthin Claude Code hooks', () => {
     }
   });
 
-  it('precommit_gate blocks full_gate commit (including quoted -C paths) without fresh receipt and allows when verified', () => {
+  it('precommit_gate blocks multiline, global-flag, and cross-command bypass attempts', () => {
     const dir = makeTempRepo({ withRepoDocs: true });
     try {
       const cliStale = makeMockCli(
@@ -219,8 +281,11 @@ describe('docthin Claude Code hooks', () => {
         ].join('\n')
       );
       for (const command of [
-        'git commit -m "feat: refactor core"',
-        'git -C "/tmp/my repo path" commit -m "feat: refactor core"',
+        'npm test\ngit commit -m "feat: after newline"',
+        'git --no-optional-locks commit -m "feat: global flag"',
+        'git commit -m "docs: mention --help flag in commit message"',
+        'echo "[skip-gate]" && git commit -m "feat: real change"',
+        'cat <<EOF > note.txt\nwip: todo\nEOF\ngit commit -m "feat: real change"',
       ]) {
         const blocked = runHook(
           'precommit_gate.py',
@@ -230,6 +295,73 @@ describe('docthin Claude Code hooks', () => {
         assert.equal(blocked.status, 2, `expected block for: ${command}`);
         assert.match(blocked.stderr, /stale_receipt/);
       }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('precommit_gate resolves git -C target directories instead of blindly using cwd', () => {
+    const repoDocsDir = makeTempRepo({ withRepoDocs: true, prefix: 'docthin repo docs ' });
+    const plainDir = makeTempRepo({ withRepoDocs: false, prefix: 'docthin plain repo ' });
+    try {
+      const cliStale = makeMockCli(
+        repoDocsDir,
+        [
+          'if "impact" in sys.argv:',
+          '    print(json.dumps({"data":{"recommended_gear":"full_gate"}})); sys.exit(0)',
+          'print(json.dumps({"status":"stale_receipt"})); sys.exit(5)',
+        ].join('\n')
+      );
+
+      // From a repo-docs cwd, committing into a non-repo-docs -C target must NOT be blocked.
+      const allowOther = runHook(
+        'precommit_gate.py',
+        {
+          cwd: repoDocsDir,
+          tool_name: 'Bash',
+          tool_input: { command: `git -C "${plainDir}" commit -m "feat: unrelated repo"` },
+        },
+        { cwd: repoDocsDir, env: { REPO_DOCS_CLI: cliStale } }
+      );
+      assert.equal(allowOther.status, 0, `expected allow for plain -C target, stderr=${allowOther.stderr}`);
+
+      // From a non-repo-docs cwd, committing into a repo-docs -C target MUST be blocked.
+      const blockRepoDocs = runHook(
+        'precommit_gate.py',
+        {
+          cwd: plainDir,
+          tool_name: 'Bash',
+          tool_input: { command: `git -C "${repoDocsDir}" commit -m "feat: target repo-docs"` },
+        },
+        { cwd: plainDir, env: { REPO_DOCS_CLI: cliStale } }
+      );
+      assert.equal(blockRepoDocs.status, 2, 'expected block for repo-docs -C target');
+      assert.match(blockRepoDocs.stderr, /stale_receipt/);
+    } finally {
+      rmSync(repoDocsDir, { recursive: true, force: true });
+      rmSync(plainDir, { recursive: true, force: true });
+    }
+  });
+
+  it('precommit_gate blocks full_gate commit without fresh receipt and allows when verified', () => {
+    const dir = makeTempRepo({ withRepoDocs: true });
+    try {
+      const cliStale = makeMockCli(
+        dir,
+        [
+          'if "impact" in sys.argv:',
+          '    print(json.dumps({"data":{"recommended_gear":"full_gate"}})); sys.exit(0)',
+          'print(json.dumps({"status":"stale_receipt"})); sys.exit(5)',
+        ].join('\n'),
+        'mock_stale.py'
+      );
+      const blocked = runHook(
+        'precommit_gate.py',
+        { cwd: dir, tool_name: 'Bash', tool_input: { command: 'git commit -m "feat: refactor core"' } },
+        { cwd: dir, env: { REPO_DOCS_CLI: cliStale } }
+      );
+      assert.equal(blocked.status, 2);
+      assert.match(blocked.stderr, /stale_receipt/);
 
       const cliFresh = makeMockCli(
         dir,
@@ -237,7 +369,8 @@ describe('docthin Claude Code hooks', () => {
           'if "impact" in sys.argv:',
           '    print(json.dumps({"data":{"recommended_gear":"full_gate"}})); sys.exit(0)',
           'print(json.dumps({"status":"ok"})); sys.exit(0)',
-        ].join('\n')
+        ].join('\n'),
+        'mock_fresh.py'
       );
       const allowed = runHook(
         'precommit_gate.py',
@@ -269,21 +402,31 @@ describe('docthin Claude Code hooks', () => {
     }
   });
 
-  it('compact_reorient emits concise state summary for active Repo Docs projects', () => {
-    const dir = makeTempRepo({
+  it('compact_reorient emits concise state summary and omits CURRENT_STATE.md when absent', () => {
+    const dirFull = makeTempRepo({
       withRepoDocs: true,
       loopState: { loop_state: 'running', goal: 'stabilize cli', rounds_used: 1, max_rounds: 3 },
       receipt: true,
     });
+    const dirHarnessOnly = makeTempRepo({
+      withRepoDocs: true,
+      withHarnessOnly: true,
+    });
     try {
-      const res = runHook('compact_reorient.py', { cwd: dir }, { cwd: dir });
-      assert.equal(res.status, 0);
-      assert.match(res.stdout, /AGENTS\.md/);
-      assert.match(res.stdout, /CURRENT_STATE\.md/);
-      assert.match(res.stdout, /stabilize cli/);
-      assert.match(res.stdout, /repo_docs_finalize\.json/);
+      const resFull = runHook('compact_reorient.py', { cwd: dirFull }, { cwd: dirFull });
+      assert.equal(resFull.status, 0);
+      assert.match(resFull.stdout, /AGENTS\.md/);
+      assert.match(resFull.stdout, /CURRENT_STATE\.md/);
+      assert.match(resFull.stdout, /stabilize cli/);
+      assert.match(resFull.stdout, /repo_docs_finalize\.json/);
+
+      const resHarness = runHook('compact_reorient.py', { cwd: dirHarnessOnly }, { cwd: dirHarnessOnly });
+      assert.equal(resHarness.status, 0);
+      assert.match(resHarness.stdout, /AGENTS\.md/);
+      assert.doesNotMatch(resHarness.stdout, /CURRENT_STATE\.md/);
     } finally {
-      rmSync(dir, { recursive: true, force: true });
+      rmSync(dirFull, { recursive: true, force: true });
+      rmSync(dirHarnessOnly, { recursive: true, force: true });
     }
   });
 });

@@ -8,6 +8,20 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import _locate  # noqa: E402
 
 
+def _as_int(value):
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
+def _get_round_count(loop_state):
+    if not isinstance(loop_state, dict):
+        return None
+    for key in ("rounds_used", "round"):
+        val = _as_int(loop_state.get(key))
+        if val is not None:
+            return val
+    return None
+
+
 def _extract_retry_reason(payload):
     if not isinstance(payload, dict):
         return "repo-docs loop step returned gate_blocked (4). Fix the failing checks and retry."
@@ -39,22 +53,8 @@ def main():
         return 0
 
     stop_hook_active = bool(hook_input.get("stop_hook_active"))
-    before_rounds = loop_state.get("rounds_used")
-    max_rounds = loop_state.get("max_rounds")
-    if (
-        stop_hook_active
-        and isinstance(before_rounds, int)
-        and isinstance(max_rounds, int)
-        and max_rounds > 0
-        and before_rounds >= max_rounds
-    ):
-        print(json.dumps({
-            "systemMessage": (
-                f"repo-docs loop reached max_rounds ({before_rounds}/{max_rounds}) while still running. "
-                "Stopping to avoid an infinite hook loop; inspect `repo_docs.py loop status`."
-            )
-        }))
-        return 0
+    before_rounds = _get_round_count(loop_state)
+    before_max = _as_int(loop_state.get("max_rounds"))
 
     code, payload, _stderr = _locate.run_repo_docs(
         cli_path,
@@ -63,16 +63,37 @@ def main():
     )
 
     if code == 4:
-        if stop_hook_active and isinstance(before_rounds, int):
+        if stop_hook_active:
             after_state = _locate.read_loop_state(project_dir) or {}
-            if after_state.get("rounds_used") == before_rounds:
+            after_rounds = _get_round_count(after_state)
+            effective_max = _as_int(after_state.get("max_rounds"))
+            if effective_max is None:
+                effective_max = before_max
+            current_rounds = after_rounds if after_rounds is not None else before_rounds
+
+            if (
+                effective_max is not None
+                and effective_max > 0
+                and current_rounds is not None
+                and current_rounds >= effective_max
+            ):
                 print(json.dumps({
                     "systemMessage": (
-                        "repo-docs loop step returned gate_blocked (4) without advancing rounds_used. "
+                        f"repo-docs loop reached max_rounds ({current_rounds}/{effective_max}) while still blocked. "
                         "Stopping to avoid an infinite hook loop; inspect `repo_docs.py loop status`."
                     )
                 }))
                 return 0
+
+            if before_rounds is not None and after_rounds == before_rounds:
+                print(json.dumps({
+                    "systemMessage": (
+                        "repo-docs loop step returned gate_blocked (4) without advancing round count. "
+                        "Stopping to avoid an infinite hook loop; inspect `repo_docs.py loop status`."
+                    )
+                }))
+                return 0
+
         # Gate blocked but retryable: instruct Claude to continue fixing in-session.
         print(json.dumps({
             "decision": "block",

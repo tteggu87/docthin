@@ -152,10 +152,10 @@ claude --plugin-dir ./docthin
 
 | 컴포넌트 | 트리거 | 동작 |
 | --- | --- | --- |
-| `hooks/stop_loop_gate.py` | `Stop` (`timeout: 130s`) | `state/repo_docs_loop.json`이 `running`일 때만 `loop step --verify-impacted` 실행 (`gate_blocked(4)`면 자동 재개, `stuck_loop(6)`·`max_rounds` 초과·라운드 정체 시 정지 후 `steer` 안내) |
-| `hooks/precommit_gate.py` | `PreToolUse` (`Bash`, `timeout: 100s`) | `git commit`(따옴표 포함 `-C` 경로 포함) 감지 시 인라인/HEREDOC `wip:`·`[skip-gate]`·`fast_path`는 통과, **Full path 변경이거나 활성 루프 중일 때만 `gate --verify-finalized` 강제** |
+| `hooks/stop_loop_gate.py` | `Stop` (`timeout: 130s`) | `state/repo_docs_loop.json`이 `running`일 때만 `loop step --verify-impacted` 실행 (`gate_blocked(4)`면 자동 재개, `stuck_loop(6)`·`max_rounds` 도달·라운드 정체 시 정지 후 `steer` 안내) |
+| `hooks/precommit_gate.py` | `PreToolUse` (`Bash`, `timeout: 100s`) | 멀티라인·전역 플래그·`git -C` 대상 디렉터리까지 판별해 인라인/HEREDOC `wip:`·`[skip-gate]`·`fast_path`는 통과, **Full path 변경이거나 활성 루프 중일 때만 `gate --verify-finalized` 강제** |
 | `hooks/compact_reorient.py` | `SessionStart` (`compact`, `timeout: 15s`) | 컴팩션 직후 `AGENTS.md`·`docs/CURRENT_STATE.md`·활성 `loop`·영수증 상태를 3줄 이내로 재주입 |
-| `agents/repo-docs-reviewer.md` | `@agent-docthin:repo-docs-reviewer` | `disallowedTools`로 쓰기 도구가 차단된 새 컨텍스트에서 `repo_docs.py review-packet` 결과를 독립 심사 |
+| `agents/repo-docs-reviewer.md` | `@agent-docthin:repo-docs-reviewer` | `disallowedTools`로 직접 쓰기 도구(`Edit`/`Write`/`NotebookEdit`)를 차단하고 읽기 전용 `Bash` 규칙으로 `repo_docs.py review-packet`을 독립 심사 |
 
 **Codex / `skills.sh` 호환 에이전트**
 각 스킬 디렉터리에 `SKILL.md`와 `agents/openai.yaml`이 함께 들어 있어 `skills/` 하위 폴더를 그대로 연결하거나 설치할 수 있습니다.
@@ -172,7 +172,7 @@ claude --plugin-dir ./docthin
 
 ### 로컬 검증
 
-외부 의존성 없이 Node.js 20+와 Python 3 표준 라이브러리만으로 20개 스킬의 프런트매터·트리거 문구·`openai.yaml` 동기화·매니페스트 일치·스킬 호출 DAG 무순환성·플러그인 훅/에이전트 유효성과 번들 테스트(92개)를 검증합니다.
+외부 의존성 없이 Node.js 20+와 Python 3 표준 라이브러리만으로 20개 스킬의 프런트매터·트리거 문구·`openai.yaml` 동기화·매니페스트 일치·스킬 호출 DAG 무순환성·플러그인 훅/에이전트 유효성과 번들 테스트(95개)를 검증합니다.
 
 ```bash
 npm run check
@@ -188,7 +188,7 @@ npm test
 ```bash
 git remote add upstream https://github.com/LilMGenius/paperthin.git
 git fetch upstream main
-git checkout upstream/main -- skills/depth/<skill-name>
+git checkout upstream/main -- skills/<perspective>/<skill-name> # e.g. skills/depth/demock, skills/mesh/multithink
 npm run check && npm test
 ```
 

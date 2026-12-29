@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Cross-platform zero-dependency launcher for docthin Python hooks (fail-open if Python is unavailable).
+// Cross-platform zero-dependency launcher for docthin Python hooks (fail-open if Python 3 is unavailable).
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 
@@ -13,19 +13,29 @@ try {
   stdin = '';
 }
 
+function isPython3(cmd) {
+  const probe = spawnSync(
+    cmd,
+    ['-S', '-c', 'import sys; sys.exit(0 if sys.version_info[0] >= 3 else 1)'],
+    { encoding: 'utf8', windowsHide: true }
+  );
+  return !probe.error && probe.status === 0;
+}
+
 const candidates =
   process.platform === 'win32'
     ? [
-        ['python', ['-S', script]],
-        ['py', ['-3', '-S', script]],
-        ['python3', ['-S', script]],
+        ['py', ['-3', '-S', script], false],
+        ['python', ['-S', script], true],
+        ['python3', ['-S', script], false],
       ]
     : [
-        ['python3', ['-S', script]],
-        ['python', ['-S', script]],
+        ['python3', ['-S', script], false],
+        ['python', ['-S', script], true],
       ];
 
-for (const [cmd, args] of candidates) {
+for (const [cmd, args, needsVersionCheck] of candidates) {
+  if (needsVersionCheck && !isPython3(cmd)) continue;
   const res = spawnSync(cmd, args, {
     input: stdin,
     encoding: 'utf8',

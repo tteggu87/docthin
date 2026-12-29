@@ -154,6 +154,9 @@ if (existsSync(hooksPath)) {
               fail('hooks/hooks.json', `event "${eventName}" hook has invalid timeout: ${h.timeout}`);
             }
             if (typeof h.command === 'string') {
+              if (!h.command.includes('${CLAUDE_PLUGIN_ROOT}/hooks/run.mjs')) {
+                fail('hooks/hooks.json', `event "${eventName}" hook must invoke via "\${CLAUDE_PLUGIN_ROOT}/hooks/run.mjs"`);
+              }
               for (const m of h.command.matchAll(/\$\{CLAUDE_PLUGIN_ROOT\}\/([^\s"']+)/g)) {
                 if (!existsSync(join(ROOT, m[1]))) {
                   fail('hooks/hooks.json', `referenced script "${m[1]}" does not exist`);
@@ -177,6 +180,20 @@ if (existsSync(agentsDir)) {
     const parsed = parseFrontmatter(readFileSync(join(ROOT, rel), 'utf8'));
     if (!parsed || !parsed.fm.name || !parsed.fm.description) {
       fail(rel, 'agent markdown must have YAML frontmatter with name and description');
+      continue;
+    }
+    if (entry.name === 'repo-docs-reviewer.md') {
+      const disallowed = new Set(
+        String(parsed.fm.disallowedTools || '')
+          .split(',')
+          .map((t) => t.trim())
+          .filter(Boolean)
+      );
+      for (const reqTool of ['Edit', 'Write', 'NotebookEdit']) {
+        if (!disallowed.has(reqTool)) {
+          fail(rel, `read-only reviewer must block "${reqTool}" in disallowedTools`);
+        }
+      }
     }
   }
 }
