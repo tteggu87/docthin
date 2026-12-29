@@ -6,7 +6,10 @@ import subprocess
 import sys
 from pathlib import Path
 
-SKILL_REL = Path("repo-docs-intelligence-bootstrap/scripts/repo_docs.py")
+SKILL_NAME = "repo-docs-intelligence-bootstrap"
+SKILL_REL = Path(SKILL_NAME) / "scripts" / "repo_docs.py"
+PLUGIN_ROOT = Path(__file__).resolve().parent.parent
+GLOBAL_MARKER = "<!-- docthin:start -->"
 
 
 def read_hook_input():
@@ -57,24 +60,56 @@ def is_repo_docs_project(project_dir):
     )
 
 
+def find_bundled_repo_docs_cli():
+    """Locate the repo_docs.py bundled inside the docthin plugin, if present."""
+    roots = []
+    env_root = os.environ.get("CLAUDE_PLUGIN_ROOT")
+    if env_root:
+        roots.append(Path(env_root).expanduser())
+    roots.append(PLUGIN_ROOT)
+    for root in roots:
+        candidate = root / "skills" / SKILL_REL
+        if candidate.is_file():
+            return candidate.resolve()
+    return None
+
+
 def find_repo_docs_cli(project_dir):
-    """Locate DocTology's repo_docs.py CLI without failing if absent."""
+    """Locate repo_docs.py: env -> repo-local -> plugin-bundled -> user-global."""
     env_cli = os.environ.get("REPO_DOCS_CLI")
     if env_cli:
         p = Path(env_cli).expanduser()
         if p.is_file():
             return p.resolve()
 
+    local_cli = project_dir / ".agents" / "skills" / SKILL_REL
+    if local_cli.is_file():
+        return local_cli.resolve()
+
+    bundled_cli = find_bundled_repo_docs_cli()
+    if bundled_cli:
+        return bundled_cli
+
     home = Path.home()
-    candidates = [
-        project_dir / ".agents" / "skills" / SKILL_REL,
+    for path in (
         home / ".claude" / "skills" / SKILL_REL,
         home / ".codex" / "skills" / SKILL_REL,
-    ]
-    for path in candidates:
+    ):
         if path.is_file():
             return path.resolve()
     return None
+
+
+def has_global_claude_instructions():
+    """Return True when ~/.claude/CLAUDE.md already contains the docthin workflow block."""
+    override = os.environ.get("DOCTHIN_CLAUDE_MD")
+    claude_md = Path(override).expanduser() if override else Path.home() / ".claude" / "CLAUDE.md"
+    if not claude_md.is_file():
+        return False
+    try:
+        return GLOBAL_MARKER in claude_md.read_text(encoding="utf-8", errors="replace")
+    except Exception:
+        return False
 
 
 def read_json_file(path):

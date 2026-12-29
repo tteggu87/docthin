@@ -7,11 +7,13 @@ import { join, resolve } from 'node:path';
 
 const HOOKS_DIR = resolve('hooks');
 const RUNNER = join(HOOKS_DIR, 'run.mjs');
+const BUNDLED_CLI = resolve('skills', 'repo-docs-intelligence-bootstrap', 'scripts', 'repo_docs.py');
 
 function makeTempRepo({
   withRepoDocs = true,
   withMarker = true,
   withHarnessOnly = false,
+  withLocalCli = false,
   loopState = null,
   receipt = false,
   prefix = 'docthin-hook-test-',
@@ -26,6 +28,11 @@ function makeTempRepo({
     } else if (withMarker) {
       writeFileSync(join(dir, 'docs', 'CURRENT_STATE.md'), '# Current State\n');
     }
+  }
+  if (withLocalCli) {
+    const localCliDir = join(dir, '.agents', 'skills', 'repo-docs-intelligence-bootstrap', 'scripts');
+    mkdirSync(localCliDir, { recursive: true });
+    writeFileSync(join(localCliDir, 'repo_docs.py'), '#!/usr/bin/env python3\n');
   }
   if (loopState || receipt) {
     mkdirSync(join(dir, 'state'), { recursive: true });
@@ -47,10 +54,14 @@ function makeMockCli(dir, scriptBody, filename = 'mock_repo_docs.py') {
 }
 
 function runHook(scriptName, payload, { cwd, env = {} }) {
+  const mergedEnv = { ...process.env, CLAUDE_PROJECT_DIR: cwd, ...env };
+  if (!Object.prototype.hasOwnProperty.call(env, 'REPO_DOCS_CLI')) {
+    delete mergedEnv.REPO_DOCS_CLI;
+  }
   return spawnSync(process.execPath, [RUNNER, join(HOOKS_DIR, scriptName)], {
     input: JSON.stringify(payload),
     cwd,
-    env: { ...process.env, CLAUDE_PROJECT_DIR: cwd, ...env },
+    env: mergedEnv,
     encoding: 'utf8',
   });
 }
@@ -62,7 +73,7 @@ describe('docthin Claude Code hooks', () => {
       for (const [script, payload] of [
         ['stop_loop_gate.py', { cwd: dir }],
         ['precommit_gate.py', { cwd: dir, tool_name: 'Bash', tool_input: { command: 'git commit -m "feat: x"' } }],
-        ['compact_reorient.py', { cwd: dir }],
+        ['session_orient.py', { cwd: dir }],
       ]) {
         const res = runHook(script, payload, { cwd: dir });
         assert.equal(res.status, 0, `${script} failed: ${res.stderr}`);
@@ -80,7 +91,7 @@ describe('docthin Claude Code hooks', () => {
       for (const [script, payload] of [
         ['stop_loop_gate.py', { cwd: dir }],
         ['precommit_gate.py', { cwd: dir, tool_name: 'Bash', tool_input: { command: 'git commit -m "feat: x"' } }],
-        ['compact_reorient.py', { cwd: dir }],
+        ['session_orient.py', { cwd: dir }],
       ]) {
         const res = runHook(script, payload, { cwd: dir, env: { REPO_DOCS_CLI: cliFail } });
         assert.equal(res.status, 0, `${script} failed: ${res.stderr}`);
@@ -94,7 +105,7 @@ describe('docthin Claude Code hooks', () => {
   it('hooks/run.mjs fails open silently when no Python 3 runtime is on PATH', () => {
     const dir = makeTempRepo({ withRepoDocs: true });
     try {
-      const res = spawnSync(process.execPath, [RUNNER, join(HOOKS_DIR, 'compact_reorient.py')], {
+      const res = spawnSync(process.execPath, [RUNNER, join(HOOKS_DIR, 'session_orient.py')], {
         input: JSON.stringify({ cwd: dir }),
         cwd: dir,
         env: { PATH: '', CLAUDE_PROJECT_DIR: dir },
@@ -402,7 +413,7 @@ describe('docthin Claude Code hooks', () => {
     }
   });
 
-  it('compact_reorient emits concise state summary and omits CURRENT_STATE.md when absent', () => {
+  it('session_orient injects workflow rules, bundled CLI path, and state, while deduplicating against CLAUDE.md marker', () => {
     const dirFull = makeTempRepo({
       withRepoDocs: true,
       loopState: { loop_state: 'running', goal: 'stabilize cli', rounds_used: 1, max_rounds: 3 },
@@ -412,21 +423,67 @@ describe('docthin Claude Code hooks', () => {
       withRepoDocs: true,
       withHarnessOnly: true,
     });
+    const dirLocalCli = makeTempRepo({
+      withRepoDocs: true,
+      withLocalCli: true,
+    });
+    const claudeMdMissing = join(dirFull, 'missing-CLAUDE.md');
+    const claudeMdPresent = join(dirFull, 'installed-CLAUDE.md');
+    writeFileSync(claudeMdPresent, '<!-- docthin:start -->\n## Repo Docs Workflow\n<!-- docthin:end -->\n');
+
     try {
-      const resFull = runHook('compact_reorient.py', { cwd: dirFull }, { cwd: dirFull });
+      // Without global CLAUDE.md marker: injects workflow + bundled CLI + state
+      const resFull = runHook(
+        'session_orient.py',
+        { cwd: dirFull },
+        { cwd: dirFull, env: { DOCTHIN_CLAUDE_MD: claudeMdMissing } }
+      );
       assert.equal(resFull.status, 0);
+      assert.match(resFull.stdout, /\[docthin \/ repo-docs\] Workflow:/);
       assert.match(resFull.stdout, /AGENTS\.md/);
       assert.match(resFull.stdout, /CURRENT_STATE\.md/);
+      assert.ok(resFull.stdout.includes(BUNDLED_CLI), `expected bundled CLI path in stdout: ${resFull.stdout}`);
       assert.match(resFull.stdout, /stabilize cli/);
       assert.match(resFull.stdout, /repo_docs_finalize\.json/);
 
-      const resHarness = runHook('compact_reorient.py', { cwd: dirHarnessOnly }, { cwd: dirHarnessOnly });
+      // With global CLAUDE.md marker: omits workflow block to avoid duplication, keeps live state
+      const resDedup = runHook(
+        'session_orient.py',
+        { cwd: dirFull },
+        { cwd: dirFull, env: { DOCTHIN_CLAUDE_MD: claudeMdPresent } }
+      );
+      assert.equal(resDedup.status, 0);
+      assert.doesNotMatch(resDedup.stdout, /\[docthin \/ repo-docs\] Workflow:/);
+      assert.match(resDedup.stdout, /AGENTS\.md/);
+      assert.match(resDedup.stdout, /stabilize cli/);
+
+      // Without CURRENT_STATE.md (harness.yaml marker only): omits CURRENT_STATE.md mention
+      const resHarness = runHook(
+        'session_orient.py',
+        { cwd: dirHarnessOnly },
+        { cwd: dirHarnessOnly, env: { DOCTHIN_CLAUDE_MD: claudeMdMissing } }
+      );
       assert.equal(resHarness.status, 0);
       assert.match(resHarness.stdout, /AGENTS\.md/);
       assert.doesNotMatch(resHarness.stdout, /CURRENT_STATE\.md/);
+
+      // With repo-local .agents/skills/.../repo_docs.py: prefers repo-local over plugin-bundled CLI
+      const resLocal = runHook(
+        'session_orient.py',
+        { cwd: dirLocalCli },
+        { cwd: dirLocalCli, env: { DOCTHIN_CLAUDE_MD: claudeMdPresent } }
+      );
+      assert.equal(resLocal.status, 0);
+      const expectedLocal = join(dirLocalCli, '.agents', 'skills', 'repo-docs-intelligence-bootstrap', 'scripts', 'repo_docs.py');
+      assert.ok(
+        resLocal.stdout.includes(expectedLocal) || resLocal.stdout.includes('.agents/skills/repo-docs-intelligence-bootstrap/scripts/repo_docs.py'),
+        `expected repo-local CLI path over bundled CLI: ${resLocal.stdout}`
+      );
+      assert.ok(!resLocal.stdout.includes(BUNDLED_CLI), 'should not fall back to bundled CLI when repo-local exists');
     } finally {
       rmSync(dirFull, { recursive: true, force: true });
       rmSync(dirHarnessOnly, { recursive: true, force: true });
+      rmSync(dirLocalCli, { recursive: true, force: true });
     }
   });
 });

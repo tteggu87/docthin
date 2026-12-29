@@ -1,11 +1,11 @@
 #!/usr/bin/env node
-// Zero-dependency validator for docthin skills, manifests, invocation parity, and call DAG.
+// Zero-dependency validator for docthin skills, manifests, invocation parity, call DAG, hooks, and agents.
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, posix } from 'node:path';
 
 const ROOT = process.cwd();
-const PERSPECTIVES = ['breadth', 'coil', 'depth', 'mesh'];
 const REQUIRED_SECTIONS = ['Goal', 'Workflow', 'Rules', 'Verification'];
+const BUNDLED_EXTERNAL_SKILLS = new Set(['repo-docs-intelligence-bootstrap']);
 const WHEN_WINDOW = 150;
 const WHEN_CUE = /(?:\buse (?:it |them )?(?:when|whenever|before|after|right after|for)|^(?:when|whenever|before|after)|\b(?:when|whenever|before))(?:[\s,]+[^\s,.;:]+){2}(?=[\s,.;:])/i;
 
@@ -13,15 +13,17 @@ const problems = [];
 const fail = (file, msg) => problems.push(`${file}: ${msg}`);
 
 function listSkills() {
+  const skillsDir = join(ROOT, 'skills');
+  if (!existsSync(skillsDir)) return [];
   const out = [];
-  for (const p of PERSPECTIVES) {
-    const dir = join(ROOT, 'skills', p);
-    if (!existsSync(dir)) continue;
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
-      if (!entry.isDirectory()) continue;
-      const rel = posix.join('skills', p, entry.name);
-      const md = join(ROOT, rel, 'SKILL.md');
-      if (existsSync(md)) out.push({ perspective: p, name: entry.name, rel, md });
+  for (const entry of readdirSync(skillsDir, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const rel = posix.join('skills', entry.name);
+    const md = join(ROOT, rel, 'SKILL.md');
+    if (existsSync(md)) {
+      out.push({ name: entry.name, rel, md, bundledExternal: BUNDLED_EXTERNAL_SKILLS.has(entry.name) });
+    } else {
+      fail(rel, 'skill directory missing SKILL.md (nested perspective folders are no longer used)');
     }
   }
   return out.sort((a, b) => a.rel.localeCompare(b.rel));
@@ -58,12 +60,41 @@ for (const s of skills) {
   const { fm, body } = parsed;
   if (fm.name !== s.name) fail(mdRel, `frontmatter name "${fm.name}" does not match directory "${s.name}"`);
   if (!fm.description) fail(mdRel, 'missing description');
-  else if (fm.description.length > 800) fail(mdRel, `description too long (${fm.description.length} > 800)`);
-  if (text.includes('\u2014')) fail(mdRel, 'contains em dash (U+2014)');
 
   const userOnly = fm['disable-model-invocation'] === 'true';
   laneByName.set(s.name, userOnly);
   bodiesByName.set(s.name, { mdRel, body });
+
+  if (s.bundledExternal) {
+    // Validate DocTology bundled skill runtime assets without altering upstream prose structure.
+    for (const reqFile of [
+      'scripts/repo_docs.py',
+      'scripts/bootstrap_repo_docs.py',
+      'scripts/validate_repo_docs_intelligence.py',
+      'UPSTREAM.json',
+    ]) {
+      if (!existsSync(join(ROOT, s.rel, reqFile))) {
+        fail(s.rel, `bundled skill missing required file "${reqFile}"`);
+      }
+    }
+    const upstreamPath = join(ROOT, s.rel, 'UPSTREAM.json');
+    if (existsSync(upstreamPath)) {
+      try {
+        const meta = JSON.parse(readFileSync(upstreamPath, 'utf8'));
+        if (!meta.repository || !meta.tree_sha256 || !meta.file_count) {
+          fail(`${s.rel}/UPSTREAM.json`, 'missing required sync metadata (repository, tree_sha256, file_count)');
+        }
+      } catch (err) {
+        fail(`${s.rel}/UPSTREAM.json`, `invalid JSON: ${err.message}`);
+      }
+    }
+    continue;
+  }
+
+  if (fm.description && fm.description.length > 800) {
+    fail(mdRel, `description too long (${fm.description.length} > 800)`);
+  }
+  if (text.includes('\u2014')) fail(mdRel, 'contains em dash (U+2014)');
 
   if (!userOnly && fm.description) {
     const head = fm.description.slice(0, WHEN_WINDOW) + (fm.description.length > WHEN_WINDOW ? '' : ' ');

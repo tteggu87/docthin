@@ -1,11 +1,15 @@
 {
   "name": "docthin",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
-  "description": "Slim Paperthin skill subset adapted for DocTology repo-docs-intelligence-bootstrap workflows.",
+  "description": "All-in-one DocTology repo-docs + slim Paperthin (21 skills) plugin bundle with local hooks and global workflow installer.",
   "license": "MIT",
   "scripts": {
-    "test": "node --test \"skills/**/*.test.mjs\" \"hooks/**/*.test.mjs\"",
-    "check": "node scripts/check.mjs"
+    "test": "node --test \"skills/**/*.test.mjs\" \"hooks/**/*.test.mjs\" \"scripts/**/*.test.mjs\"",
+    "check": "node scripts/check.mjs",
+    "sync:repo-docs": "node scripts/sync-repo-docs.mjs",
+    "sync:paperthin": "node scripts/sync-paperthin.mjs",
+    "install:claude-md": "node scripts/install-global-instructions.mjs --target claude",
+    "install:global": "node scripts/install-global-instructions.mjs --target all"
   }
 }

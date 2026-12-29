@@ -1,0 +1,13 @@
+{
+  "repository": "https://github.com/tteggu87/DocTology",
+  "skill_path": ".agents/skills/repo-docs-intelligence-bootstrap",
+  "commit": "14fd54e219aa5a9a8c2a55d3f0b1639ab4627169",
+  "skill_commit": "8ad399d25aaf8b0546b86e02b639bb36edf3a7ca",
+  "excluded": [
+    "evals",
+    "__pycache__",
+    ".DS_Store"
+  ],
+  "file_count": 50,
+  "tree_sha256": "59dd5a8d3a4aa288cd06bf2cc239049d2ed17502971e182ce001114f7a7f5b31"
+}

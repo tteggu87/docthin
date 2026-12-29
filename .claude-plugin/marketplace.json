@@ -7,7 +7,7 @@
     {
       "name": "docthin",
       "source": "./",
-      "description": "Slim Paperthin skill subset adapted for DocTology repo-docs workflows."
+      "description": "All-in-one DocTology repo-docs + slim Paperthin skill subset (21 skills), local hooks, and read-only reviewer."
     }
   ]
 }
