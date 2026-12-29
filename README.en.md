@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/banner.svg" alt="docthin — Slim Paperthin Skills Adapted for DocTology" width="100%" />
+  <img src="assets/banner.webp" alt="docthin — Slim Paperthin Skills Adapted for DocTology" width="100%" />
 </p>
 
 <p align="center">
