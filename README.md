@@ -178,7 +178,7 @@ CLI 해석 우선순위(`hooks/_locate.py`): `REPO_DOCS_CLI` 환경변수 → �
 | --- | --- | --- |
 | `hooks/session_orient.py` | `SessionStart` (`timeout: 15s`) | 세션 시작·복귀·컴팩션 시 `repo-docs` 마커 저장소에서만 워크플로 지침(`~/.claude/CLAUDE.md` 마커 중복 방지)·해석된 `repo_docs.py` 경로·활성 `loop`·영수증 상태를 주입 |
 | `hooks/stop_loop_gate.py` | `Stop` (`timeout: 130s`) | `state/repo_docs_loop.json`이 `running`일 때만 `loop step --verify-impacted` 실행 (`gate_blocked(4)`면 자동 재개, `stuck_loop(6)`·`max_rounds` 도달·라운드 정체 시 정지 후 `steer` 안내) |
-| `hooks/precommit_gate.py` | `PreToolUse` (`Bash`, `timeout: 100s`) | 멀티라인·전역 플래그·`git -C` 대상 디렉터리까지 판별해 인라인/HEREDOC `wip:`·`[skip-gate]`·`fast_path`는 통과, **Full path 변경이거나 활성 루프 중일 때만 `gate --verify-finalized` 강제** |
+| `hooks/precommit_gate.py` | `PreToolUse` (`Bash`, `timeout: 100s`) | 멀티라인·전역 플래그·선행 `cd`/`git -C` 대상 디렉터리까지 판별해 인라인/결합 플래그(`-am`)/HEREDOC `wip:`·`[skip-gate]`·`fast_path`는 통과, **Full path 변경이거나 활성 루프 중일 때만 `gate --verify-finalized` 강제** |
 | `agents/repo-docs-reviewer.md` | `@agent-docthin:repo-docs-reviewer` | `disallowedTools`로 직접 쓰기 도구(`Edit`/`Write`/`NotebookEdit`)를 차단하고 읽기 전용 `Bash` 규칙으로 `repo_docs.py review-packet`을 독립 심사 |
 
 **Codex / `skills.sh` 호환 에이전트**
@@ -197,7 +197,7 @@ CLI 해석 우선순위(`hooks/_locate.py`): `REPO_DOCS_CLI` 환경변수 → �
 
 ### 로컬 검증
 
-외부 의존성 없이 Node.js 20+와 Python 3 표준 라이브러리만으로 21개 스킬의 프런트매터·트리거 문구·`openai.yaml` 동기화·번들 `repo-docs` 런타임 해시 무결성(`UPSTREAM.json`)·매니페스트 일치·스킬 호출 DAG 무순환성·플러그인 훅/에이전트 유효성과 번들 테스트(102개)를 검증합니다.
+외부 의존성 없이 Node.js 20+와 Python 3 표준 라이브러리만으로 21개 스킬의 프런트매터·트리거 문구·`openai.yaml` 동기화·번들 `repo-docs` 런타임 해시 무결성(`UPSTREAM.json`)·매니페스트 일치·스킬 호출 DAG 무순환성·플러그인 훅/에이전트 유효성과 번들 테스트(103개)를 검증합니다.
 
 ```bash
 npm run check

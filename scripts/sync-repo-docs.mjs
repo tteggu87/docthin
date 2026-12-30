@@ -114,7 +114,9 @@ export function resolveSource(explicitSource) {
   return null;
 }
 
-function realOrResolved(p) {
+const realpathNative = realpathSync.native || realpathSync;
+
+export function realOrResolved(p) {
   const abs = resolve(p);
   const tail = [];
   let cur = abs;
@@ -125,7 +127,7 @@ function realOrResolved(p) {
     cur = parent;
   }
   try {
-    const base = existsSync(cur) ? realpathSync(cur) : cur;
+    const base = existsSync(cur) ? realpathNative(cur) : cur;
     return tail.length > 0 ? join(base, ...tail) : base;
   } catch {
     return abs;
@@ -133,7 +135,9 @@ function realOrResolved(p) {
 }
 
 function isInsideOrSame(parent, child) {
-  const rel = relative(parent, child);
+  const p = process.platform === 'win32' ? parent.toLowerCase() : parent;
+  const c = process.platform === 'win32' ? child.toLowerCase() : child;
+  const rel = relative(p, c);
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
 }
 

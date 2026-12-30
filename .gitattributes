@@ -1,3 +1,9 @@
-# Preserve LF line endings for cross-platform hook scripts and bundled repo-docs hash consistency.
+# Preserve LF line endings for cross-platform scripts, skills, manifests, and bundled repo-docs hash consistency.
 *.sh text eol=lf
+*.py text eol=lf
+*.mjs text eol=lf
+*.md text eol=lf
+*.json text eol=lf
+*.yaml text eol=lf
+*.yml text eol=lf
 skills/repo-docs-intelligence-bootstrap/** text=auto eol=lf

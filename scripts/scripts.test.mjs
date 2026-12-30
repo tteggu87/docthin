@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, 
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { applyBlock, END_MARKER, START_MARKER, WORKFLOW_BLOCK } from './install-global-instructions.mjs';
+import { checkRepo, parseFrontmatter } from './check.mjs';
 
 const SCRIPTS_DIR = resolve('scripts');
 
@@ -126,6 +127,80 @@ describe('docthin maintenance & installer scripts', () => {
       assert.equal(existsSync(join(targetRoot, 'demock', 'SKILL.md')), true);
       assert.equal(existsSync(join(targetRoot, 'demock', 'agents', 'openai.yaml')), true);
       assert.equal(existsSync(join(targetRoot, 'demock', '__pycache__')), false);
+
+      // Refuses overlapping source and target without deleting source files
+      const overlap = runNode('sync-paperthin.mjs', [
+        '--source',
+        fakeUpstream,
+        '--skill',
+        'demock',
+        '--target-root',
+        join(fakeUpstream, 'skills', 'depth'),
+      ]);
+      assert.equal(overlap.status, 2, 'expected overlap rejection for sync-paperthin');
+      assert.match(overlap.stderr, /Refusing to sync overlapping/);
+      assert.equal(existsSync(join(fakeUpstream, 'skills', 'depth', 'demock', 'SKILL.md')), true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('check.mjs validates CRLF and UTF-8 BOM frontmatter cleanly for Windows checkouts', () => {
+    const parsed = parseFrontmatter('\uFEFF---\r\nname: demo\r\ndescription: "Use when validating CRLF files."\r\n---\r\n\r\n## Goal\r\nOK\r\n');
+    assert.ok(parsed);
+    assert.equal(parsed.fm.name, 'demo');
+    assert.equal(parsed.fm.description, 'Use when validating CRLF files.');
+    assert.match(parsed.body, /^## Goal$/m);
+
+    const dir = mkdtempSync(join(tmpdir(), 'docthin-check-crlf-'));
+    try {
+      mkdirSync(join(dir, 'skills', 'demo', 'agents'), { recursive: true });
+      mkdirSync(join(dir, '.claude-plugin'), { recursive: true });
+      mkdirSync(join(dir, '.cursor-plugin'), { recursive: true });
+      mkdirSync(join(dir, 'agents'), { recursive: true });
+      writeFileSync(
+        join(dir, 'skills', 'demo', 'SKILL.md'),
+        [
+          '---',
+          'name: demo',
+          'description: "Use when testing Windows CRLF validation."',
+          '---',
+          '',
+          '## Goal',
+          'Test',
+          '## Workflow',
+          'Test',
+          '## Rules',
+          'Test',
+          '## Verification',
+          'Test',
+          '',
+        ].join('\r\n')
+      );
+      writeFileSync(
+        join(dir, 'skills', 'demo', 'agents', 'openai.yaml'),
+        'policy:\r\n  allow_implicit_invocation: true\r\n'
+      );
+      const manifest = JSON.stringify({ name: 'demo', skills: ['./skills/demo'] }, null, 2).replace(/\n/g, '\r\n');
+      writeFileSync(join(dir, '.claude-plugin', 'plugin.json'), manifest);
+      writeFileSync(join(dir, '.cursor-plugin', 'plugin.json'), manifest);
+      writeFileSync(
+        join(dir, 'agents', 'repo-docs-reviewer.md'),
+        [
+          '---',
+          'name: repo-docs-reviewer',
+          'description: "Read-only reviewer"',
+          'disallowedTools: Edit, Write, NotebookEdit',
+          '---',
+          '',
+          'Body',
+          '',
+        ].join('\r\n')
+      );
+
+      const res = checkRepo(dir);
+      assert.deepEqual(res.problems, []);
+      assert.equal(res.skillCount, 1);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

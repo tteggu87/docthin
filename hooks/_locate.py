@@ -156,6 +156,10 @@ def run_repo_docs(cli_path, project_dir, args, timeout=120):
         "--compact",
         *args,
     ]
+    env = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"}
+    kwargs = {}
+    if os.name == "nt":
+        kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
         proc = subprocess.run(
             cmd,
@@ -164,7 +168,9 @@ def run_repo_docs(cli_path, project_dir, args, timeout=120):
             text=True,
             encoding="utf-8",
             errors="replace",
+            env=env,
             timeout=timeout,
+            **kwargs,
         )
     except Exception as exc:
         return 1, None, str(exc)

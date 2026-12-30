@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Claude Code PreToolUse(Bash) hook: enforces fresh finalize receipt on Full-path git commits."""
+import os
 import re
 import shlex
 import sys
@@ -11,12 +12,13 @@ import _locate  # noqa: E402
 ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 HEREDOC_START_RE = re.compile(r"<<(-?)\s*(?:'([^']+)'|\"([^\"]+)\"|([A-Za-z0-9_]+))")
 SKIP_GATE_RE = re.compile(r"\[skip-gate\]", re.IGNORECASE)
+COMMIT_BOOL_SHORT_FLAGS = set("anqsvieopz")
 WIP_MSG_RE = re.compile(
-    r"""(?:-m|--message)(?:=|\s+)["']?\s*(?:wip(?:\s*:|\s|$))""",
+    r"""(?<!\S)(?:-[anqsvieopz]*m|--message)(?:=|\s+)["']?\s*(?:wip(?:\s*:|\s|$))""",
     re.IGNORECASE,
 )
 WIP_HEREDOC_RE = re.compile(
-    r"""(?:-m|--message)(?:=|\s+)[^\n]*<<-?\s*['"]?[A-Za-z0-9_]+['"]?[^\n]*\r?\n(?:[ \t]*\r?\n)*[ \t]*wip(?:\s*:|\s|$)""",
+    r"""(?<!\S)(?:-[anqsvieopz]*m|--message)(?:=|\s+)[^\n]*<<-?\s*['"]?[A-Za-z0-9_]+['"]?[^\n]*\r?\n(?:[ \t]*\r?\n)*[ \t]*wip(?:\s*:|\s|$)""",
     re.IGNORECASE,
 )
 GIT_VALUE_FLAGS = {
@@ -218,7 +220,7 @@ def _parse_git_commit_segment(segment):
     if idx >= len(tokens):
         return None
 
-    cmd_name = Path(tokens[idx]).name.lower()
+    cmd_name = os.path.basename(tokens[idx].replace("\\", "/")).lower()
     if cmd_name not in ("git", "git.exe"):
         return None
     idx += 1
@@ -261,6 +263,23 @@ def _parse_git_commit_segment(segment):
     return None
 
 
+def _extract_short_flag_message(arg, args, idx):
+    """Extract commit message from -m or combined boolean short flags like -am / -sam."""
+    if not arg.startswith("-") or arg.startswith("--") or len(arg) < 2:
+        return None
+    for pos, ch in enumerate(arg[1:], start=1):
+        if ch in COMMIT_BOOL_SHORT_FLAGS:
+            continue
+        if ch == "m":
+            if pos + 1 < len(arg):
+                return arg[pos + 1 :]
+            if idx + 1 < len(args):
+                return args[idx + 1]
+            return None
+        return None
+    return None
+
+
 def _is_segment_wip_or_bypass(parsed):
     segment = parsed["segment"]
     if SKIP_GATE_RE.search(segment):
@@ -273,12 +292,12 @@ def _is_segment_wip_or_bypass(parsed):
         if arg == "--":
             break
         msg = None
-        if arg in ("-m", "--message") and i + 1 < len(args):
+        if arg == "--message" and i + 1 < len(args):
             msg = args[i + 1]
         elif arg.startswith("--message="):
             msg = arg.split("=", 1)[1]
-        elif arg.startswith("-m") and len(arg) > 2:
-            msg = arg[2:]
+        else:
+            msg = _extract_short_flag_message(arg, args, i)
         if msg is not None:
             if SKIP_GATE_RE.search(msg):
                 return True
@@ -288,16 +307,54 @@ def _is_segment_wip_or_bypass(parsed):
     return False
 
 
+def _parse_cd_segment(segment, current_dir, prev_dir):
+    """Return resolved destination Path if segment is a simple `cd <dir>`, else None."""
+    tokens = _tokenize_segment(segment)
+    idx = 0
+    while idx < len(tokens):
+        tok = tokens[idx]
+        if ENV_ASSIGN_RE.match(tok) or tok in ("builtin", "command"):
+            idx += 1
+            continue
+        break
+    if idx >= len(tokens) or tokens[idx] != "cd":
+        return None
+    idx += 1
+    while idx < len(tokens) and tokens[idx] in ("-L", "-P", "-e", "-@"):
+        idx += 1
+    if idx < len(tokens) and tokens[idx] == "--":
+        idx += 1
+    if idx >= len(tokens):
+        return Path.home().resolve()
+    target = tokens[idx]
+    if target == "-":
+        return prev_dir
+    if "$" in target or "`" in target:
+        return None
+    try:
+        resolved = (current_dir / Path(target).expanduser()).resolve()
+    except Exception:
+        return None
+    return resolved if resolved.is_dir() else None
+
+
 def find_gated_git_commits(command, base_dir):
     """Return list of target Path directories for non-bypassed git commit invocations in command."""
     targets = []
+    current_dir = Path(base_dir).resolve()
+    prev_dir = current_dir
     for segment in split_shell_commands(command):
+        next_dir = _parse_cd_segment(segment, current_dir, prev_dir)
+        if next_dir is not None:
+            prev_dir = current_dir
+            current_dir = next_dir
+            continue
         parsed = _parse_git_commit_segment(segment)
         if not parsed:
             continue
         if _is_segment_wip_or_bypass(parsed):
             continue
-        target_dir = base_dir
+        target_dir = current_dir
         for c_path in parsed["c_paths"]:
             if not c_path:
                 continue

@@ -5,9 +5,10 @@ import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync 
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
+const realpath = realpathSync.native || realpathSync;
 const HOOKS_DIR = resolve('hooks');
 const RUNNER = join(HOOKS_DIR, 'run.mjs');
-const BUNDLED_CLI = resolve('skills', 'repo-docs-intelligence-bootstrap', 'scripts', 'repo_docs.py');
+const BUNDLED_CLI = realpath(resolve('skills', 'repo-docs-intelligence-bootstrap', 'scripts', 'repo_docs.py'));
 
 function makeTempRepo({
   withRepoDocs = true,
@@ -102,18 +103,23 @@ describe('docthin Claude Code hooks', () => {
     }
   });
 
-  it('hooks/run.mjs fails open silently when no Python 3 runtime is on PATH', () => {
+  it('hooks/run.mjs fails open silently when no Python 3 runtime is available', () => {
     const dir = makeTempRepo({ withRepoDocs: true });
     try {
-      const res = spawnSync(process.execPath, [RUNNER, join(HOOKS_DIR, 'session_orient.py')], {
-        input: JSON.stringify({ cwd: dir }),
-        cwd: dir,
-        env: { PATH: '', CLAUDE_PROJECT_DIR: dir },
-        encoding: 'utf8',
-      });
-      assert.equal(res.status, 0);
-      assert.equal(res.stdout.trim(), '');
-      assert.equal(res.stderr.trim(), '');
+      for (const env of [
+        { PATH: '', DOCTHIN_PYTHON: '', CLAUDE_PROJECT_DIR: dir },
+        { PATH: '', DOCTHIN_PYTHON: '__docthin_missing_python3__', CLAUDE_PROJECT_DIR: dir },
+      ]) {
+        const res = spawnSync(process.execPath, [RUNNER, join(HOOKS_DIR, 'session_orient.py')], {
+          input: JSON.stringify({ cwd: dir }),
+          cwd: dir,
+          env,
+          encoding: 'utf8',
+        });
+        assert.equal(res.status, 0);
+        assert.equal(res.stdout.trim(), '');
+        assert.equal(res.stderr.trim(), '');
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -258,8 +264,13 @@ describe('docthin Claude Code hooks', () => {
         'echo "git commit -m fake"',
         'git commit --dry-run -m "feat: dry run"',
         'git commit -m "wip: checkpoint"',
+        'git commit -am "wip: combined short flag"',
+        'git commit -sam "wip: signed combined flag"',
+        'git commit -am"wip: attached message"',
+        'git commit -am "$(cat <<\'EOF\'\nwip: combined heredoc\nEOF\n)"',
         'git commit -m "$(cat <<\'EOF\'\nwip: checkpoint (1) with parens\n\n1) item one\nCo-Authored-By: Claude\nEOF\n)"',
         'git commit -m "feat: partial [skip-gate]"',
+        'git commit -am "feat: combined [skip-gate]"',
       ]) {
         const res = runHook(
           'precommit_gate.py',
@@ -294,6 +305,9 @@ describe('docthin Claude Code hooks', () => {
       for (const command of [
         'npm test\ngit commit -m "feat: after newline"',
         'git --no-optional-locks commit -m "feat: global flag"',
+        '"C:\\Program Files\\Git\\cmd\\git.exe" commit -m "feat: windows git exe"',
+        'git commit --amend -m "feat: amend real change"',
+        'git commit -Fmwip.txt',
         'git commit -m "docs: mention --help flag in commit message"',
         'echo "[skip-gate]" && git commit -m "feat: real change"',
         'cat <<EOF > note.txt\nwip: todo\nEOF\ngit commit -m "feat: real change"',
@@ -353,19 +367,33 @@ describe('docthin Claude Code hooks', () => {
       assert.equal(blockRepoDocs.status, 2, 'expected block for repo-docs -C target');
       assert.match(blockRepoDocs.stderr, /stale_receipt/);
 
-      // Committing via `git -C src commit` or from a nested subdir cwd MUST resolve up to the .git root and block.
+      // Committing via `git -C src commit`, `cd <target> && git commit`, or nested subdir cwd MUST resolve accurately.
       for (const [cwd, command] of [
         [repoDocsDir, 'git -C src commit -m "feat: subdir -C"'],
         [subDir, 'git commit -m "feat: nested cwd"'],
+        [plainDir, `cd "${repoDocsDir}" && git commit -m "feat: cd into repo-docs"`],
+        [plainDir, `cd "${repoDocsDir}" && git -C src commit -m "feat: cd plus -C"`],
       ]) {
         const blockSubdir = runHook(
           'precommit_gate.py',
           { cwd, tool_name: 'Bash', tool_input: { command } },
           { cwd, env: { REPO_DOCS_CLI: cliStale } }
         );
-        assert.equal(blockSubdir.status, 2, `expected block for subdir case (${command})`);
+        assert.equal(blockSubdir.status, 2, `expected block for subdir/cd case (${command})`);
         assert.match(blockSubdir.stderr, /stale_receipt/);
       }
+
+      // From a repo-docs cwd, `cd <plainDir> && git commit` MUST NOT be blocked.
+      const allowCdOther = runHook(
+        'precommit_gate.py',
+        {
+          cwd: repoDocsDir,
+          tool_name: 'Bash',
+          tool_input: { command: `cd "${plainDir}" && git commit -m "feat: cd into plain repo"` },
+        },
+        { cwd: repoDocsDir, env: { REPO_DOCS_CLI: cliStale } }
+      );
+      assert.equal(allowCdOther.status, 0, `expected allow for cd into plain repo, stderr=${allowCdOther.stderr}`);
     } finally {
       rmSync(repoDocsDir, { recursive: true, force: true });
       rmSync(plainDir, { recursive: true, force: true });
@@ -492,10 +520,10 @@ describe('docthin Claude Code hooks', () => {
         { cwd: dirLocalCli, env: { DOCTHIN_CLAUDE_MD: claudeMdPresent } }
       );
       assert.equal(resLocal.status, 0);
-      const expectedLocal = join(dirLocalCli, '.agents', 'skills', 'repo-docs-intelligence-bootstrap', 'scripts', 'repo_docs.py');
+      const expectedLocal = realpath(join(dirLocalCli, '.agents', 'skills', 'repo-docs-intelligence-bootstrap', 'scripts', 'repo_docs.py'));
       assert.ok(
-        resLocal.stdout.includes(expectedLocal) || resLocal.stdout.includes('.agents/skills/repo-docs-intelligence-bootstrap/scripts/repo_docs.py'),
-        `expected repo-local CLI path over bundled CLI: ${resLocal.stdout}`
+        resLocal.stdout.includes(expectedLocal),
+        `expected repo-local CLI path (${expectedLocal}) over bundled CLI: ${resLocal.stdout}`
       );
       assert.ok(!resLocal.stdout.includes(BUNDLED_CLI), 'should not fall back to bundled CLI when repo-local exists');
     } finally {
@@ -547,7 +575,7 @@ describe('docthin Claude Code hooks', () => {
           encoding: 'utf8',
           windowsHide: true,
         });
-        if (!res.error && !(process.platform === 'win32' && res.status === 9009 && !res.stdout)) {
+        if (!res.error && res.status === 0) {
           pyDirect = res;
           break;
         }
@@ -574,7 +602,7 @@ describe('docthin Claude Code hooks', () => {
       writeFileSync(join(appRoot, 'AGENTS.md'), '# App Agents\n');
       writeFileSync(join(appRoot, 'docs', 'CURRENT_STATE.md'), '# App State\n');
 
-      const realAppRoot = realpathSync(appRoot);
+      const realAppRoot = realpath(appRoot);
 
       // session_orient at appRoot prints `--repo-root .`
       const atRoot = runHook(
@@ -618,6 +646,8 @@ describe('docthin Claude Code hooks', () => {
       for (const command of [
         'git -C packages/app commit -m "feat: app"',
         'git -C packages/app/src commit -m "feat: app subdir"',
+        'cd packages/app && git commit -m "feat: cd app"',
+        'cd packages/app && git -C src commit -m "feat: cd app + -C"',
       ]) {
         const blocked = runHook(
           'precommit_gate.py',
@@ -628,12 +658,17 @@ describe('docthin Claude Code hooks', () => {
         assert.match(blocked.stderr, /stale_receipt/);
       }
 
-      const allowOther = runHook(
-        'precommit_gate.py',
-        { cwd: monoRoot, tool_name: 'Bash', tool_input: { command: 'git -C packages/other commit -m "feat: other"' } },
-        { cwd: monoRoot, env: { REPO_DOCS_CLI: cliStale } }
-      );
-      assert.equal(allowOther.status, 0, `expected allow for unmanaged sibling package, stderr=${allowOther.stderr}`);
+      for (const command of [
+        'git -C packages/other commit -m "feat: other"',
+        'cd packages/other && git commit -m "feat: cd other"',
+      ]) {
+        const allowOther = runHook(
+          'precommit_gate.py',
+          { cwd: monoRoot, tool_name: 'Bash', tool_input: { command } },
+          { cwd: monoRoot, env: { REPO_DOCS_CLI: cliStale } }
+        );
+        assert.equal(allowOther.status, 0, `expected allow for unmanaged sibling package (${command}), stderr=${allowOther.stderr}`);
+      }
     } finally {
       rmSync(monoRoot, { recursive: true, force: true });
     }

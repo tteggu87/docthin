@@ -14,6 +14,7 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { pathsOverlap, realOrResolved } from './sync-repo-docs.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -125,6 +126,12 @@ function extractFromGitRef(ref, upstreamRelPath, destDir) {
   }
 }
 
+function gitShortRev(cwd, ref) {
+  const res = spawnSync('git', ['rev-parse', '--short', ref], { cwd, encoding: 'utf8', windowsHide: true });
+  if (res.error || res.status !== 0) return null;
+  return (res.stdout || '').trim() || null;
+}
+
 function main() {
   const opts = parseArgs(process.argv.slice(2));
   const selected = opts.skills.length > 0 ? opts.skills : Object.keys(UPSTREAM_SKILL_MAP);
@@ -140,29 +147,39 @@ function main() {
     }
   }
 
+  const commit = opts.source ? gitShortRev(opts.source, 'HEAD') : gitShortRev(ROOT, opts.ref);
+
   for (const name of selected) {
     const upstreamRel = UPSTREAM_SKILL_MAP[name];
     const destDir = join(opts.targetRoot, name);
-    if (opts.dryRun) {
-      const origin = opts.source ? join(opts.source, upstreamRel) : `${opts.ref}:${upstreamRel}`;
-      console.log(`[dry-run] ${origin} -> ${relative(ROOT, destDir) || destDir}`);
-      continue;
-    }
     if (opts.source) {
       const srcDir = join(opts.source, upstreamRel);
       if (!existsSync(join(srcDir, 'SKILL.md'))) {
         console.error(`Source skill not found: ${srcDir}`);
         process.exit(2);
       }
+      if (pathsOverlap(srcDir, destDir)) {
+        console.error(`Refusing to sync overlapping source (${srcDir}) and target (${destDir}) directories.`);
+        process.exit(2);
+      }
+    }
+    if (opts.dryRun) {
+      const origin = opts.source ? join(opts.source, upstreamRel) : `${opts.ref}:${upstreamRel}`;
+      console.log(`[dry-run] ${origin} -> ${relative(ROOT, destDir) || destDir}`);
+      continue;
+    }
+    if (opts.source) {
+      const srcDir = realOrResolved(join(opts.source, upstreamRel));
       rmSync(destDir, { recursive: true, force: true });
       copyTree(srcDir, destDir);
     } else {
       extractFromGitRef(opts.ref, upstreamRel, destDir);
     }
-    console.log(`synced ${name} from ${opts.source ? opts.source : opts.ref}`);
+    const revSuffix = commit ? ` (${commit})` : '';
+    console.log(`synced ${name} from ${opts.source ? opts.source : opts.ref}${revSuffix}`);
   }
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && realOrResolved(process.argv[1]) === realOrResolved(fileURLToPath(import.meta.url))) {
   main();
 }
