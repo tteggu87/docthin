@@ -19,7 +19,8 @@ WORKFLOW_LINES = [
 
 def main():
     hook_input = _locate.read_hook_input()
-    project_dir = _locate.resolve_project_dir(hook_input)
+    cwd = _locate.resolve_cwd(hook_input)
+    project_dir = _locate.find_repo_root(cwd)
 
     if not _locate.is_repo_docs_project(project_dir):
         return 0
@@ -40,8 +41,9 @@ def main():
     cli_path = _locate.find_repo_docs_cli(project_dir)
     if cli_path:
         py_cmd = os.environ.get("DOCTHIN_PYTHON_CMD") or ("python" if os.name == "nt" else "python3")
+        repo_root_arg = "." if cwd == project_dir else f'"{project_dir}"'
         lines.append(
-            f'[docthin / repo-docs] CLI: {py_cmd} -S "{cli_path}" --repo-root . <command>'
+            f'[docthin / repo-docs] CLI: {py_cmd} -S "{cli_path}" --repo-root {repo_root_arg} <command>'
         )
 
     loop_state = _locate.read_loop_state(project_dir)

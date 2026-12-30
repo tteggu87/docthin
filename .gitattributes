@@ -1,0 +1,3 @@
+# Preserve LF line endings for cross-platform hook scripts and bundled repo-docs hash consistency.
+*.sh text eol=lf
+skills/repo-docs-intelligence-bootstrap/** text=auto eol=lf

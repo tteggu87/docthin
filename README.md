@@ -197,7 +197,7 @@ CLI 해석 우선순위(`hooks/_locate.py`): `REPO_DOCS_CLI` 환경변수 → �
 
 ### 로컬 검증
 
-외부 의존성 없이 Node.js 20+와 Python 3 표준 라이브러리만으로 21개 스킬의 프런트매터·트리거 문구·`openai.yaml` 동기화·번들 `repo-docs` 런타임 해시 무결성(`UPSTREAM.json`)·매니페스트 일치·스킬 호출 DAG 무순환성·플러그인 훅/에이전트 유효성과 번들 테스트(100개)를 검증합니다.
+외부 의존성 없이 Node.js 20+와 Python 3 표준 라이브러리만으로 21개 스킬의 프런트매터·트리거 문구·`openai.yaml` 동기화·번들 `repo-docs` 런타임 해시 무결성(`UPSTREAM.json`)·매니페스트 일치·스킬 호출 DAG 무순환성·플러그인 훅/에이전트 유효성과 번들 테스트(102개)를 검증합니다.
 
 ```bash
 npm run check

@@ -15,7 +15,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -132,16 +132,36 @@ function realOrResolved(p) {
   }
 }
 
+function isInsideOrSame(parent, child) {
+  const rel = relative(parent, child);
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
+}
+
+function pathAliases(p) {
+  const abs = resolve(p);
+  const aliases = new Set([abs, realOrResolved(abs)]);
+  let cur = abs;
+  while (true) {
+    const parent = dirname(cur);
+    if (parent === cur) break;
+    const rp = realOrResolved(parent);
+    const suffix = relative(parent, abs);
+    if (suffix) aliases.add(join(rp, suffix));
+    cur = parent;
+  }
+  return [...aliases];
+}
+
 export function pathsOverlap(a, b) {
-  const ra = realOrResolved(a);
-  const rb = realOrResolved(b);
-  if (ra === rb) return true;
-  const relAB = relative(ra, rb);
-  const relBA = relative(rb, ra);
-  return (
-    (relAB !== '' && !relAB.startsWith('..') && !isAbsolute(relAB)) ||
-    (relBA !== '' && !relBA.startsWith('..') && !isAbsolute(relBA))
-  );
+  const realA = realOrResolved(a);
+  const realB = realOrResolved(b);
+  for (const aliasA of pathAliases(a)) {
+    if (isInsideOrSame(realB, aliasA) || isInsideOrSame(aliasA, realB)) return true;
+  }
+  for (const aliasB of pathAliases(b)) {
+    if (isInsideOrSame(realA, aliasB) || isInsideOrSame(aliasB, realA)) return true;
+  }
+  return false;
 }
 
 function gitOutput(cwd, args) {
@@ -178,7 +198,10 @@ export function hashTree(files) {
   for (const f of files) {
     h.update(f.rel);
     h.update('\0');
-    h.update(readFileSync(f.full));
+    const raw = readFileSync(f.full);
+    // Normalize CRLF -> LF on text files so Windows git checkouts match UPSTREAM.json hashes.
+    const normalized = raw.includes(0) ? raw : Buffer.from(raw.toString('latin1').replace(/\r\n/g, '\n'), 'latin1');
+    h.update(normalized);
     h.update('\0');
   }
   return h.digest('hex');
@@ -224,9 +247,12 @@ function main() {
     process.exit(2);
   }
 
+  const realSkillDir = realOrResolved(resolved.skillDir);
+  const realSrcFiles = collectFiles(realSkillDir);
+
   if (opts.dryRun) {
     console.log(
-      `[dry-run] would sync ${srcFiles.length} files into ${relative(ROOT, opts.target) || opts.target} (sha256=${srcHash.slice(0, 12)}, changed=${srcHash !== dstHash})`
+      `[dry-run] would sync ${realSrcFiles.length} files into ${relative(ROOT, opts.target) || opts.target} (sha256=${srcHash.slice(0, 12)}, changed=${srcHash !== dstHash})`
     );
     process.exit(0);
   }
@@ -234,7 +260,7 @@ function main() {
   rmSync(opts.target, { recursive: true, force: true });
   mkdirSync(opts.target, { recursive: true });
 
-  for (const f of srcFiles) {
+  for (const f of realSrcFiles) {
     const dest = join(opts.target, f.rel);
     mkdirSync(dirname(dest), { recursive: true });
     copyFileSync(f.full, dest);
@@ -262,6 +288,6 @@ function main() {
   );
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+if (process.argv[1] && realOrResolved(process.argv[1]) === realOrResolved(fileURLToPath(import.meta.url))) {
   main();
 }

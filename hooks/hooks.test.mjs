@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -557,6 +557,85 @@ describe('docthin Claude Code hooks', () => {
       assert.match(pyDirect.stdout, /\[docthin \/ repo-docs\] CLI: py -3 -S "/);
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('hooks resolve nested monorepo repo-docs projects and session_orient emits --repo-root project_dir from subdirs', () => {
+    const monoRoot = mkdtempSync(join(tmpdir(), 'docthin-mono-'));
+    const appRoot = join(monoRoot, 'packages', 'app');
+    const appSrc = join(appRoot, 'src');
+    const otherPkg = join(monoRoot, 'packages', 'other');
+    const claudeMdMissing = join(monoRoot, 'missing-CLAUDE.md');
+    try {
+      mkdirSync(join(monoRoot, '.git'), { recursive: true });
+      mkdirSync(join(appRoot, 'docs'), { recursive: true });
+      mkdirSync(appSrc, { recursive: true });
+      mkdirSync(otherPkg, { recursive: true });
+      writeFileSync(join(appRoot, 'AGENTS.md'), '# App Agents\n');
+      writeFileSync(join(appRoot, 'docs', 'CURRENT_STATE.md'), '# App State\n');
+
+      const realAppRoot = realpathSync(appRoot);
+
+      // session_orient at appRoot prints `--repo-root .`
+      const atRoot = runHook(
+        'session_orient.py',
+        { cwd: appRoot },
+        { cwd: appRoot, env: { DOCTHIN_CLAUDE_MD: claudeMdMissing } }
+      );
+      assert.equal(atRoot.status, 0, atRoot.stderr);
+      assert.match(atRoot.stdout, /--repo-root \. <command>/);
+
+      // session_orient from packages/app/src resolves to packages/app and prints `--repo-root "<appRoot>"`
+      const inSubdir = runHook(
+        'session_orient.py',
+        { cwd: appSrc },
+        { cwd: appSrc, env: { DOCTHIN_CLAUDE_MD: claudeMdMissing } }
+      );
+      assert.equal(inSubdir.status, 0, inSubdir.stderr);
+      assert.ok(
+        inSubdir.stdout.includes(`--repo-root "${realAppRoot}" <command>`),
+        `expected resolved project_dir in CLI command: ${inSubdir.stdout}`
+      );
+
+      // session_orient in unmanaged sibling packages/other exits 0 silently
+      const inOther = runHook(
+        'session_orient.py',
+        { cwd: otherPkg },
+        { cwd: otherPkg, env: { DOCTHIN_CLAUDE_MD: claudeMdMissing } }
+      );
+      assert.equal(inOther.status, 0, inOther.stderr);
+      assert.equal(inOther.stdout.trim(), '');
+
+      // precommit_gate blocks git -C packages/app and packages/app/src commits, while allowing packages/other
+      const cliStale = makeMockCli(
+        monoRoot,
+        [
+          'if "impact" in sys.argv:',
+          '    print(json.dumps({"data":{"recommended_gear":"full_gate"}})); sys.exit(0)',
+          'print(json.dumps({"status":"stale_receipt"})); sys.exit(5)',
+        ].join('\n')
+      );
+      for (const command of [
+        'git -C packages/app commit -m "feat: app"',
+        'git -C packages/app/src commit -m "feat: app subdir"',
+      ]) {
+        const blocked = runHook(
+          'precommit_gate.py',
+          { cwd: monoRoot, tool_name: 'Bash', tool_input: { command } },
+          { cwd: monoRoot, env: { REPO_DOCS_CLI: cliStale } }
+        );
+        assert.equal(blocked.status, 2, `expected block for monorepo app commit: ${command}`);
+        assert.match(blocked.stderr, /stale_receipt/);
+      }
+
+      const allowOther = runHook(
+        'precommit_gate.py',
+        { cwd: monoRoot, tool_name: 'Bash', tool_input: { command: 'git -C packages/other commit -m "feat: other"' } },
+        { cwd: monoRoot, env: { REPO_DOCS_CLI: cliStale } }
+      );
+      assert.equal(allowOther.status, 0, `expected allow for unmanaged sibling package, stderr=${allowOther.stderr}`);
+    } finally {
+      rmSync(monoRoot, { recursive: true, force: true });
     }
   });
 });

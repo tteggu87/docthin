@@ -41,11 +41,13 @@ def resolve_cwd(hook_input):
 
 
 def find_repo_root(start_dir):
-    """Walk up from start_dir to locate the enclosing Git root without spawning git."""
+    """Walk up from start_dir to the nearest Repo Docs project root, stopping at the enclosing .git root."""
     path = Path(start_dir).resolve()
     if path.is_file():
         path = path.parent
     for candidate in (path, *path.parents):
+        if is_repo_docs_project(candidate):
+            return candidate
         if (candidate / ".git").exists():
             return candidate
     return path

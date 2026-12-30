@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { applyBlock, END_MARKER, START_MARKER, WORKFLOW_BLOCK } from './install-global-instructions.mjs';
@@ -188,6 +188,73 @@ describe('docthin maintenance & installer scripts', () => {
         assert.equal(overlap.status, 2, `expected overlap rejection for target ${badTarget}`);
         assert.match(overlap.stderr, /Refusing to sync overlapping/);
         assert.equal(existsSync(join(skillSrc, 'scripts', 'repo_docs.py')), true);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('sync-repo-docs normalizes CRLF in tree hashes, blocks ..dot-prefixed & symlink-in-target overlaps, and runs via symlink', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'docthin-sync-edge-'));
+    const lfSrc = join(dir, 'src-lf');
+    const crlfDst = join(dir, 'dst-crlf');
+    const targetWithDotdot = join(dir, 'target-dotdot');
+    const dotdotSrc = join(targetWithDotdot, '..source');
+    const extSrc = join(dir, 'ext-src');
+    const targetWithLink = join(dir, 'target-link');
+    try {
+      // 1. CRLF normalization: LF source and CRLF target produce identical tree_sha256 under --check.
+      mkdirSync(join(lfSrc, 'scripts'), { recursive: true });
+      mkdirSync(join(crlfDst, 'scripts'), { recursive: true });
+      writeFileSync(join(lfSrc, 'SKILL.md'), '---\nname: repo-docs-intelligence-bootstrap\n---\n');
+      writeFileSync(join(lfSrc, 'scripts', 'repo_docs.py'), '#!/usr/bin/env python3\nprint("ok")\n');
+      writeFileSync(join(crlfDst, 'SKILL.md'), '---\r\nname: repo-docs-intelligence-bootstrap\r\n---\r\n');
+      writeFileSync(join(crlfDst, 'scripts', 'repo_docs.py'), '#!/usr/bin/env python3\r\nprint("ok")\r\n');
+
+      const crlfCheck = runNode('sync-repo-docs.mjs', ['--source', lfSrc, '--target', crlfDst, '--check']);
+      assert.equal(crlfCheck.status, 0, `expected CRLF checkout to match LF hash: ${crlfCheck.stderr}`);
+
+      // 2. Subdirectory starting with ".." inside target MUST be rejected as overlapping without deleting it.
+      mkdirSync(join(dotdotSrc, 'scripts'), { recursive: true });
+      writeFileSync(join(dotdotSrc, 'SKILL.md'), '---\nname: repo-docs-intelligence-bootstrap\n---\n');
+      writeFileSync(join(dotdotSrc, 'scripts', 'repo_docs.py'), 'print("keep")\n');
+
+      const dotdotOverlap = runNode('sync-repo-docs.mjs', ['--source', dotdotSrc, '--target', targetWithDotdot]);
+      assert.equal(dotdotOverlap.status, 2, 'expected overlap rejection for ..source inside target');
+      assert.match(dotdotOverlap.stderr, /Refusing to sync overlapping/);
+      assert.equal(existsSync(join(dotdotSrc, 'scripts', 'repo_docs.py')), true);
+
+      // 3. Symlink inside target pointing outside target MUST be rejected before deleting target.
+      mkdirSync(join(extSrc, 'scripts'), { recursive: true });
+      mkdirSync(targetWithLink, { recursive: true });
+      writeFileSync(join(extSrc, 'SKILL.md'), '---\nname: repo-docs-intelligence-bootstrap\n---\n');
+      writeFileSync(join(extSrc, 'scripts', 'repo_docs.py'), 'print("ext")\n');
+      writeFileSync(join(targetWithLink, 'existing.txt'), 'preserve\n');
+
+      let canSymlink = true;
+      const linkInTarget = join(targetWithLink, 'source-link');
+      try {
+        symlinkSync(extSrc, linkInTarget, process.platform === 'win32' ? 'junction' : 'dir');
+      } catch (err) {
+        if (err && (err.code === 'EPERM' || err.code === 'EACCES')) canSymlink = false;
+        else throw err;
+      }
+      if (canSymlink) {
+        const linkOverlap = runNode('sync-repo-docs.mjs', ['--source', linkInTarget, '--target', targetWithLink]);
+        assert.equal(linkOverlap.status, 2, 'expected overlap rejection for symlink inside target');
+        assert.match(linkOverlap.stderr, /Refusing to sync overlapping/);
+        assert.equal(existsSync(join(targetWithLink, 'existing.txt')), true);
+      }
+
+      // 4. Invoking sync-repo-docs.mjs via a symlink still runs main() and prints usage.
+      const scriptLink = join(dir, 'sync-link.mjs');
+      try {
+        symlinkSync(join(SCRIPTS_DIR, 'sync-repo-docs.mjs'), scriptLink);
+        const viaLink = spawnSync(process.execPath, [scriptLink, '--help'], { encoding: 'utf8' });
+        assert.equal(viaLink.status, 0, viaLink.stderr);
+        assert.match(viaLink.stdout, /Usage: node scripts\/sync-repo-docs\.mjs/);
+      } catch (err) {
+        if (!(err && (err.code === 'EPERM' || err.code === 'EACCES'))) throw err;
       }
     } finally {
       rmSync(dir, { recursive: true, force: true });

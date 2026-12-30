@@ -115,7 +115,7 @@ CLI resolution order (`hooks/_locate.py`): `REPO_DOCS_CLI` env → repo-local `.
 - **`hooks/precommit_gate.py` (`PreToolUse` on `Bash`, `timeout: 100s`)**: Parses shell segments (multiline, global flags, and `git -C` target directories) — allows inline/HEREDOC `wip:`, `[skip-gate]`, and `fast_path` commits, while enforcing a fresh `gate --verify-finalized` receipt on `full_gate` changes or active loops.
 - **`agents/repo-docs-reviewer.md`**: Independent reviewer subagent (`@agent-docthin:repo-docs-reviewer`) blocking direct file-write tools (`Edit`, `Write`, `NotebookEdit`) via `disallowedTools` and restricting `Bash` to read-only commands by policy when auditing `repo_docs.py review-packet` before `gate --finalize`.
 
-Zero runtime dependencies (Node.js 20+ and Python 3 stdlib for hooks): `npm run check` validates all 21 skills, trigger windows, invocation parity, bundled `repo-docs` tree hash integrity (`UPSTREAM.json`), manifest sync, DAG acyclicity, and plugin hooks/agents; `npm test` runs all 100 bundled tests (`skills` + `hooks` + `scripts`).
+Zero runtime dependencies (Node.js 20+ and Python 3 stdlib for hooks): `npm run check` validates all 21 skills, trigger windows, invocation parity, bundled `repo-docs` tree hash integrity (`UPSTREAM.json`), manifest sync, DAG acyclicity, and plugin hooks/agents; `npm test` runs all 102 bundled tests (`skills` + `hooks` + `scripts`).
 
 ---
 
