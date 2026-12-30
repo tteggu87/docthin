@@ -14,6 +14,7 @@ WORKFLOW_LINES = [
     "  1. Before editing: run `orient --paths` to inspect structure and `matched_lessons`.",
     "  2. After editing: run `impact` and `verify --impacted` (use `loop` on repeated failures).",
     "  3. Before done: run `sip` / `review-packet` (or `@agent-docthin:repo-docs-reviewer`), then `gate --finalize` and `gate --verify-finalized`.",
+    "- Upstream handoff mapping (for unpatched Paperthin skills): `ssotize` -> `repo_docs.py drift`, `dedash`/`dedot` -> inline editing, `paperthin:scopechk` -> local `scopechk`.",
 ]
 
 
@@ -58,9 +59,23 @@ def main():
 
     receipt_path = project_dir / "state" / "repo_docs_finalize.json"
     if receipt_path.is_file():
-        lines.append(
-            "[docthin / repo-docs] Finalize receipt present at state/repo_docs_finalize.json (verify with `repo_docs.py gate --verify-finalized` before committing)."
-        )
+        receipt = _locate.read_json_file(receipt_path)
+        meta = []
+        if receipt:
+            finalized_at = receipt.get("finalized_at")
+            if isinstance(finalized_at, str) and finalized_at.strip():
+                meta.append(f"finalized_at={finalized_at.strip()}")
+            changed_files = receipt.get("changed_files")
+            if isinstance(changed_files, list):
+                meta.append(f"files={len(changed_files)}")
+        if meta:
+            lines.append(
+                f"[docthin / repo-docs] Finalize receipt present at state/repo_docs_finalize.json ({', '.join(meta)}; verify with `repo_docs.py gate --verify-finalized` before Full-path commits)."
+            )
+        else:
+            lines.append(
+                "[docthin / repo-docs] Finalize receipt present at state/repo_docs_finalize.json (verify with `repo_docs.py gate --verify-finalized` before Full-path commits)."
+            )
 
     print("\n".join(lines))
     return 0

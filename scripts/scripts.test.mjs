@@ -21,6 +21,10 @@ describe('docthin maintenance & installer scripts', () => {
     assert.equal(first.action, 'installed');
     assert.ok(first.text.includes(START_MARKER));
     assert.ok(first.text.includes(END_MARKER));
+    assert.match(
+      first.text,
+      /Upstream handoff mapping \(for unpatched Paperthin skills\): `ssotize` -> `repo_docs\.py drift`, `dedash`\/`dedot` -> inline editing, `paperthin:scopechk` -> local `scopechk`\./
+    );
 
     const again = applyBlock(first.text);
     assert.equal(again.action, 'unchanged');

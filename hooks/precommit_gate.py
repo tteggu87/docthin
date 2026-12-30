@@ -390,7 +390,7 @@ def _check_project_commit_gate(project_dir):
         )
         return 2
 
-    # Classify impact: allow fast_path commits unless a finalize receipt already exists and must stay fresh.
+    # Classify impact: allow fast_path commits without requiring a finalize receipt.
     impact_code, impact_payload, _ = _locate.run_repo_docs(
         cli_path,
         project_dir,
@@ -403,12 +403,11 @@ def _check_project_commit_gate(project_dir):
 
     data = impact_payload.get("data") or {}
     gear = str(data.get("recommended_gear") or "fast_path").lower()
-    receipt_exists = (project_dir / "state" / "repo_docs_finalize.json").is_file()
 
-    if not gear.startswith("full") and not receipt_exists:
+    if not gear.startswith("full"):
         return 0
 
-    # Full-path change (or existing receipt): require a fresh finalize receipt.
+    # Full-path change: require a fresh finalize receipt.
     verify_code, verify_payload, _ = _locate.run_repo_docs(
         cli_path,
         project_dir,

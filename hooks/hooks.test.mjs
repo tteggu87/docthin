@@ -1,7 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -9,6 +9,7 @@ const realpath = realpathSync.native || realpathSync;
 const HOOKS_DIR = resolve('hooks');
 const RUNNER = join(HOOKS_DIR, 'run.mjs');
 const BUNDLED_CLI = realpath(resolve('skills', 'repo-docs-intelligence-bootstrap', 'scripts', 'repo_docs.py'));
+const BUNDLED_BOOTSTRAP = realpath(resolve('skills', 'repo-docs-intelligence-bootstrap', 'scripts', 'bootstrap_repo_docs.py'));
 
 function makeTempRepo({
   withRepoDocs = true,
@@ -59,12 +60,105 @@ function runHook(scriptName, payload, { cwd, env = {} }) {
   if (!Object.prototype.hasOwnProperty.call(env, 'REPO_DOCS_CLI')) {
     delete mergedEnv.REPO_DOCS_CLI;
   }
+  if (!Object.prototype.hasOwnProperty.call(env, 'CLAUDE_PLUGIN_ROOT')) {
+    delete mergedEnv.CLAUDE_PLUGIN_ROOT;
+  }
   return spawnSync(process.execPath, [RUNNER, join(HOOKS_DIR, scriptName)], {
     input: JSON.stringify(payload),
     cwd,
     env: mergedEnv,
     encoding: 'utf8',
+    windowsHide: true,
   });
+}
+
+function resolvePython3() {
+  const utf8Env = { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' };
+  const candidates =
+    process.platform === 'win32'
+      ? [
+          ['py', ['-3']],
+          ['python', []],
+          ['python3', []],
+        ]
+      : [
+          ['python3', []],
+          ['python', []],
+        ];
+  for (const [cmd, prefixArgs] of candidates) {
+    const probe = spawnSync(
+      cmd,
+      [...prefixArgs, '-S', '-c', 'import sys; sys.exit(0 if sys.version_info[0] >= 3 else 1)'],
+      { encoding: 'utf8', windowsHide: true, env: utf8Env }
+    );
+    if (!probe.error && probe.status === 0) {
+      return { cmd, prefixArgs, env: utf8Env };
+    }
+  }
+  return null;
+}
+
+function runGit(cwd, args) {
+  const res = spawnSync('git', args, {
+    cwd,
+    encoding: 'utf8',
+    windowsHide: true,
+    env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+  });
+  assert.equal(res.error, undefined, `git failed to spawn: ${res.error}`);
+  assert.equal(res.status, 0, `git ${args.join(' ')} failed (exit ${res.status}):\nstdout=${res.stdout}\nstderr=${res.stderr}`);
+  return res;
+}
+
+function runBundledScript(py, scriptPath, cwd, args) {
+  return spawnSync(py.cmd, [...py.prefixArgs, '-S', scriptPath, ...args], {
+    cwd,
+    encoding: 'utf8',
+    windowsHide: true,
+    env: py.env,
+  });
+}
+
+function initBootstrappedGitRepo(py) {
+  const repoDir = mkdtempSync(join(tmpdir(), 'docthin-e2e-'));
+  try {
+    runGit(repoDir, ['init']);
+    runGit(repoDir, ['config', 'user.name', 'docthin-e2e']);
+    runGit(repoDir, ['config', 'user.email', 'docthin-e2e@example.com']);
+    runGit(repoDir, ['config', 'core.autocrlf', 'false']);
+    runGit(repoDir, ['config', 'commit.gpgsign', 'false']);
+
+    mkdirSync(join(repoDir, 'src'), { recursive: true });
+    writeFileSync(join(repoDir, 'src', 'app.py'), 'def greet():\n    return "hello"\n', 'utf8');
+    runGit(repoDir, ['add', '-A']);
+    runGit(repoDir, ['commit', '-m', 'chore: initial baseline']);
+
+    const boot = runBundledScript(py, BUNDLED_BOOTSTRAP, repoDir, [
+      '--repo-root',
+      repoDir,
+      '--profile',
+      'full',
+      '--retrieval',
+      'off',
+      '--intelligence',
+      'on',
+    ]);
+    assert.equal(boot.status, 0, `bootstrap_repo_docs.py failed:\nstdout=${boot.stdout}\nstderr=${boot.stderr}`);
+
+    // Keep state/ untracked & gitignored so finalize receipts persist cleanly across commits.
+    const gitignorePath = join(repoDir, '.gitignore');
+    const existingIgnore = existsSync(gitignorePath) ? readFileSync(gitignorePath, 'utf8') : '';
+    if (!existingIgnore.split(/\r?\n/).includes('state/')) {
+      writeFileSync(gitignorePath, `${existingIgnore}${existingIgnore && !existingIgnore.endsWith('\n') ? '\n' : ''}state/\n`, 'utf8');
+    }
+
+    runGit(repoDir, ['add', '-A']);
+    runGit(repoDir, ['commit', '-m', 'docs: bootstrap repo-docs baseline']);
+    return repoDir;
+  } catch (err) {
+    rmSync(repoDir, { recursive: true, force: true });
+    throw err;
+  }
 }
 
 describe('docthin Claude Code hooks', () => {
@@ -486,6 +580,10 @@ describe('docthin Claude Code hooks', () => {
       );
       assert.equal(resFull.status, 0);
       assert.match(resFull.stdout, /\[docthin \/ repo-docs\] Workflow:/);
+      assert.match(
+        resFull.stdout,
+        /Upstream handoff mapping \(for unpatched Paperthin skills\): `ssotize` -> `repo_docs\.py drift`, `dedash`\/`dedot` -> inline editing, `paperthin:scopechk` -> local `scopechk`\./
+      );
       assert.match(resFull.stdout, /AGENTS\.md/);
       assert.match(resFull.stdout, /CURRENT_STATE\.md/);
       assert.ok(resFull.stdout.includes(BUNDLED_CLI), `expected bundled CLI path in stdout: ${resFull.stdout}`);
@@ -671,6 +769,374 @@ describe('docthin Claude Code hooks', () => {
       }
     } finally {
       rmSync(monoRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('precommit_gate allows fast_path commits with a leftover finalize receipt, while still blocking full_gate and running/stuck loops', () => {
+    const dir = makeTempRepo({ withRepoDocs: true, receipt: true });
+    const dirRunning = makeTempRepo({
+      withRepoDocs: true,
+      receipt: true,
+      loopState: { loop_state: 'running', goal: 'active loop' },
+    });
+    const dirStuck = makeTempRepo({
+      withRepoDocs: true,
+      receipt: true,
+      loopState: { loop_state: 'stuck', goal: 'stuck loop' },
+    });
+    try {
+      const cliFastWithStaleReceipt = makeMockCli(
+        dir,
+        [
+          'if "impact" in sys.argv:',
+          '    print(json.dumps({"data":{"recommended_gear":"fast_path"}})); sys.exit(0)',
+          'print(json.dumps({"status":"stale_receipt"})); sys.exit(5)',
+        ].join('\n'),
+        'mock_fast_stale.py'
+      );
+      const fastAllowed = runHook(
+        'precommit_gate.py',
+        { cwd: dir, tool_name: 'Bash', tool_input: { command: 'git commit -m "fix: isolated tweak"' } },
+        { cwd: dir, env: { REPO_DOCS_CLI: cliFastWithStaleReceipt } }
+      );
+      assert.equal(fastAllowed.status, 0, `expected fast_path pass despite leftover receipt, stderr=${fastAllowed.stderr}`);
+
+      const cliFullStale = makeMockCli(
+        dir,
+        [
+          'if "impact" in sys.argv:',
+          '    print(json.dumps({"data":{"recommended_gear":"full_gate"}})); sys.exit(0)',
+          'print(json.dumps({"status":"stale_receipt"})); sys.exit(5)',
+        ].join('\n'),
+        'mock_full_stale.py'
+      );
+      const fullBlocked = runHook(
+        'precommit_gate.py',
+        { cwd: dir, tool_name: 'Bash', tool_input: { command: 'git commit -m "feat: contract change"' } },
+        { cwd: dir, env: { REPO_DOCS_CLI: cliFullStale } }
+      );
+      assert.equal(fullBlocked.status, 2);
+      assert.match(fullBlocked.stderr, /stale_receipt/);
+
+      for (const [loopDir, expectedState] of [
+        [dirRunning, 'running'],
+        [dirStuck, 'stuck'],
+      ]) {
+        const loopBlocked = runHook(
+          'precommit_gate.py',
+          { cwd: loopDir, tool_name: 'Bash', tool_input: { command: 'git commit -m "fix: tiny edit"' } },
+          { cwd: loopDir, env: { REPO_DOCS_CLI: cliFastWithStaleReceipt } }
+        );
+        assert.equal(loopBlocked.status, 2, `expected block when loop is ${expectedState}`);
+        assert.match(loopBlocked.stderr, new RegExp(expectedState));
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      rmSync(dirRunning, { recursive: true, force: true });
+      rmSync(dirStuck, { recursive: true, force: true });
+    }
+  });
+
+  it('session_orient prints receipt metadata safely and falls back on malformed or non-dict receipt JSON', () => {
+    const dirMeta = makeTempRepo({ withRepoDocs: true, receipt: true });
+    const dirMalformed = makeTempRepo({ withRepoDocs: true, receipt: true });
+    const dirNonDict = makeTempRepo({ withRepoDocs: true, receipt: true });
+    const claudeMdMissing = join(dirMeta, 'missing-CLAUDE.md');
+    try {
+      writeFileSync(
+        join(dirMeta, 'state', 'repo_docs_finalize.json'),
+        JSON.stringify({
+          version: 1,
+          status: 'passed',
+          finalized_at: '2026-12-30T10:00:00+00:00',
+          changed_files: ['docs/CURRENT_STATE.md', 'src/app.py'],
+        })
+      );
+      writeFileSync(join(dirMalformed, 'state', 'repo_docs_finalize.json'), '{not-valid-json');
+      writeFileSync(join(dirNonDict, 'state', 'repo_docs_finalize.json'), '["not", "a", "dict"]');
+
+      const resMeta = runHook(
+        'session_orient.py',
+        { cwd: dirMeta },
+        { cwd: dirMeta, env: { DOCTHIN_CLAUDE_MD: claudeMdMissing } }
+      );
+      assert.equal(resMeta.status, 0, resMeta.stderr);
+      assert.match(
+        resMeta.stdout,
+        /state\/repo_docs_finalize\.json \(finalized_at=2026-12-30T10:00:00\+00:00, files=2; verify with `repo_docs\.py gate --verify-finalized` before Full-path commits\)\./
+      );
+
+      for (const badDir of [dirMalformed, dirNonDict]) {
+        const resFallback = runHook(
+          'session_orient.py',
+          { cwd: badDir },
+          { cwd: badDir, env: { DOCTHIN_CLAUDE_MD: claudeMdMissing } }
+        );
+        assert.equal(resFallback.status, 0, resFallback.stderr);
+        assert.match(
+          resFallback.stdout,
+          /state\/repo_docs_finalize\.json \(verify with `repo_docs\.py gate --verify-finalized` before Full-path commits\)\./
+        );
+      }
+    } finally {
+      rmSync(dirMeta, { recursive: true, force: true });
+      rmSync(dirMalformed, { recursive: true, force: true });
+      rmSync(dirNonDict, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('docthin real-CLI E2E hook integration', () => {
+  it('precommit_gate works end-to-end with real bundled repo_docs.py across fast_path, full_gate finalize, and post-commit leftover receipt', () => {
+    const py = resolvePython3();
+    assert.ok(py, 'expected a working Python 3 runtime for real-CLI E2E tests');
+    const repoDir = initBootstrappedGitRepo(py);
+    try {
+      // Case A: single isolated non-entrypoint source edit -> fast_path -> allowed (exit 0)
+      writeFileSync(join(repoDir, 'src', 'helper.py'), 'def add(a, b):\n    return a + b\n', 'utf8');
+      const caseA = runHook(
+        'precommit_gate.py',
+        { cwd: repoDir, tool_name: 'Bash', tool_input: { command: 'git commit -m "feat: add helper"' } },
+        { cwd: repoDir }
+      );
+      assert.equal(caseA.status, 0, `Case A expected fast_path pass, stderr=${caseA.stderr}`);
+
+      // Commit Case A so Case B starts from a clean working tree
+      runGit(repoDir, ['add', '-A']);
+      runGit(repoDir, ['commit', '-m', 'feat: add helper']);
+
+      // Case B: edit canonical surface (docs/CURRENT_STATE.md) -> full_gate -> blocked (exit 2)
+      const currentStatePath = join(repoDir, 'docs', 'CURRENT_STATE.md');
+      const currentState = readFileSync(currentStatePath, 'utf8');
+      const finalizedCurrentState = `${currentState}\n- E2E smoke update: verified hook integration.\n`;
+      writeFileSync(currentStatePath, finalizedCurrentState, 'utf8');
+      const caseBBlocked = runHook(
+        'precommit_gate.py',
+        { cwd: repoDir, tool_name: 'Bash', tool_input: { command: 'git commit -m "docs: update current state"' } },
+        { cwd: repoDir }
+      );
+      assert.equal(caseBBlocked.status, 2, `Case B expected full_gate block, stdout=${caseBBlocked.stdout}, stderr=${caseBBlocked.stderr}`);
+      assert.match(caseBBlocked.stderr, /Full-path repo-docs change requires a fresh finalize receipt/);
+
+      // Update wiki/_meta/log.md and docs/IMPACT_SUMMARY.md, then run real `repo_docs.py gate --finalize`
+      const wikiLogPath = join(repoDir, 'wiki', '_meta', 'log.md');
+      const wikiLog = readFileSync(wikiLogPath, 'utf8');
+      writeFileSync(
+        wikiLogPath,
+        `${wikiLog}\n## [2026-12-30] update | E2E smoke test\n\n- Updated \`docs/CURRENT_STATE.md\` during real-CLI E2E hook verification.\n`,
+        'utf8'
+      );
+
+      const impactPath = join(repoDir, 'docs', 'IMPACT_SUMMARY.md');
+      writeFileSync(
+        impactPath,
+        [
+          '---',
+          'status: Active',
+          'source_of_truth: No',
+          'last_updated: 2026-12-30',
+          'superseded_by: N/A',
+          '---',
+          '',
+          '# Impact Summary',
+          '',
+          '## Changed',
+          '',
+          '- `docs/CURRENT_STATE.md`: recorded E2E smoke update.',
+          '- `docs/IMPACT_SUMMARY.md`: recorded full-path impact summary for finalization.',
+          '- `wiki/_meta/log.md`: appended E2E verification log entry.',
+          '',
+          '## Checked Not Changed',
+          '',
+          '- `src/app.py` and `src/helper.py`: inspected and left unchanged for this docs-only update.',
+          '',
+          '## Remaining Legacy',
+          '',
+          '- None.',
+          '',
+          '## Remaining Drift',
+          '',
+          '- None.',
+          '',
+          '## New Terms Or Contracts',
+          '',
+          '- None.',
+          '',
+          '## Validator Summary',
+          '',
+          '- Command: `repo_docs.py gate --finalize`; expected exit 0 with receipt at `state/repo_docs_finalize.json`.',
+          '',
+        ].join('\n'),
+        'utf8'
+      );
+      const finalizeRes = runBundledScript(py, BUNDLED_CLI, repoDir, [
+        '--repo-root',
+        repoDir,
+        '--compact',
+        'gate',
+        '--finalize',
+      ]);
+      assert.equal(
+        finalizeRes.status,
+        0,
+        `real repo_docs.py gate --finalize failed (exit ${finalizeRes.status}):\nstdout=${finalizeRes.stdout}\nstderr=${finalizeRes.stderr}`
+      );
+      const receiptPath = join(repoDir, 'state', 'repo_docs_finalize.json');
+      assert.equal(existsSync(receiptPath), true, 'expected state/repo_docs_finalize.json to be created');
+
+      // Verify session_orient surfaces real receipt metadata (finalized_at + files=3)
+      const orientWithReceipt = runHook(
+        'session_orient.py',
+        { cwd: repoDir },
+        { cwd: repoDir, env: { DOCTHIN_CLAUDE_MD: join(repoDir, 'missing-CLAUDE.md') } }
+      );
+      assert.equal(orientWithReceipt.status, 0, orientWithReceipt.stderr);
+      assert.match(orientWithReceipt.stdout, /state\/repo_docs_finalize\.json \(finalized_at=[^,]+, files=3;/);
+
+      const caseBAllowed = runHook(
+        'precommit_gate.py',
+        { cwd: repoDir, tool_name: 'Bash', tool_input: { command: 'git commit -m "docs: update current state"' } },
+        { cwd: repoDir }
+      );
+      assert.equal(caseBAllowed.status, 0, `Case B expected pass after finalize, stderr=${caseBAllowed.stderr}`);
+
+      // Mutate an already-finalized canonical file -> real exit 5 (stale_receipt) and precommit_gate blocks (exit 2).
+      writeFileSync(currentStatePath, `${finalizedCurrentState}- Unfinalized follow-up edit.\n`, 'utf8');
+      const staleReceiptCheck = runBundledScript(py, BUNDLED_CLI, repoDir, [
+        '--repo-root',
+        repoDir,
+        '--compact',
+        'gate',
+        '--verify-finalized',
+      ]);
+      assert.equal(
+        staleReceiptCheck.status,
+        5,
+        `expected stale receipt verification to exit 5 (stale_receipt), got exit=${staleReceiptCheck.status}, stdout=${staleReceiptCheck.stdout}, stderr=${staleReceiptCheck.stderr}`
+      );
+      assert.equal(JSON.parse(staleReceiptCheck.stdout).status, 'stale_receipt');
+      const caseBStaleBlocked = runHook(
+        'precommit_gate.py',
+        { cwd: repoDir, tool_name: 'Bash', tool_input: { command: 'git commit -m "docs: unfinalized edit"' } },
+        { cwd: repoDir }
+      );
+      assert.equal(caseBStaleBlocked.status, 2, `Case B expected block on stale full_gate receipt, stderr=${caseBStaleBlocked.stderr}`);
+      assert.match(caseBStaleBlocked.stderr, /stale_receipt/);
+      writeFileSync(currentStatePath, finalizedCurrentState, 'utf8');
+
+      // Case C: commit Full-path changes (leaving state/repo_docs_finalize.json on disk), then make a fast_path edit -> allowed (exit 0)
+      runGit(repoDir, ['add', '-A']);
+      runGit(repoDir, ['commit', '-m', 'docs: update current state']);
+      assert.equal(existsSync(receiptPath), true, 'expected leftover receipt on disk after commit');
+
+      writeFileSync(join(repoDir, 'src', 'helper.py'), 'def add(a, b):\n    return a + b + 0\n', 'utf8');
+      const staleCheck = runBundledScript(py, BUNDLED_CLI, repoDir, [
+        '--repo-root',
+        repoDir,
+        '--compact',
+        'gate',
+        '--verify-finalized',
+      ]);
+      // On a fast_path-only edit with no canonical doc update, validator blockers fire before fingerprint verification -> exit 4 (gate_blocked).
+      assert.equal(
+        staleCheck.status,
+        4,
+        `expected leftover receipt verification on fast_path edit to exit 4 (gate_blocked), got exit=${staleCheck.status}, stdout=${staleCheck.stdout}, stderr=${staleCheck.stderr}`
+      );
+      const stalePayload = JSON.parse(staleCheck.stdout);
+      assert.equal(stalePayload.status, 'gate_blocked');
+      const blockerCodes = (stalePayload.data?.blockers || []).map((b) => b.code);
+      assert.ok(blockerCodes.includes('finalize.drift.docs_sync_missing'), `missing docs_sync_missing blocker: ${blockerCodes}`);
+      assert.ok(
+        blockerCodes.includes('finalize.impact_summary_changed_files_missing'),
+        `missing impact_summary_changed_files_missing blocker: ${blockerCodes}`
+      );
+
+      const caseC = runHook(
+        'precommit_gate.py',
+        { cwd: repoDir, tool_name: 'Bash', tool_input: { command: 'git commit -m "fix: tweak helper"' } },
+        { cwd: repoDir }
+      );
+      assert.equal(caseC.status, 0, `Case C expected fast_path pass despite leftover receipt, stderr=${caseC.stderr}`);
+    } finally {
+      rmSync(repoDir, { recursive: true, force: true });
+    }
+  });
+
+  it('stop_loop_gate and precommit_gate work end-to-end with real harness.yaml and repo_docs.py loop start/step', () => {
+    const py = resolvePython3();
+    assert.ok(py, 'expected a working Python 3 runtime for real-CLI E2E tests');
+    const repoDir = initBootstrappedGitRepo(py);
+    try {
+      const policiesDir = join(repoDir, 'intelligence', 'policies');
+      mkdirSync(policiesDir, { recursive: true });
+      const harnessPath = join(policiesDir, 'harness.yaml');
+      const checkScriptPath = join(repoDir, 'src', 'e2e_check.py');
+      const writeCheckExit = (exitCode) => {
+        writeFileSync(checkScriptPath, `import sys\nsys.exit(${exitCode})\n`, 'utf8');
+      };
+
+      writeFileSync(
+        harnessPath,
+        [
+          'metadata:',
+          '  status: Active',
+          '  purpose: Deterministic E2E hook verification checks.',
+          '',
+          'fast_checks:',
+          '  - name: e2e deterministic check',
+          '    cmd: "{python} src/e2e_check.py"',
+          '    timeout_seconds: 30',
+          '    required: true',
+          '',
+        ].join('\n'),
+        'utf8'
+      );
+
+      writeCheckExit(1);
+
+      const startRes = runBundledScript(py, BUNDLED_CLI, repoDir, [
+        '--repo-root',
+        repoDir,
+        '--compact',
+        'loop',
+        'start',
+        '--goal',
+        'e2e hook check',
+        '--max-rounds',
+        '2',
+      ]);
+      assert.equal(
+        startRes.status,
+        0,
+        `real repo_docs.py loop start failed (exit ${startRes.status}):\nstdout=${startRes.stdout}\nstderr=${startRes.stderr}`
+      );
+
+      // While loop is running, precommit_gate must block commits (exit 2).
+      const blockedCommit = runHook(
+        'precommit_gate.py',
+        { cwd: repoDir, tool_name: 'Bash', tool_input: { command: 'git commit -m "feat: mid-loop"' } },
+        { cwd: repoDir }
+      );
+      assert.equal(blockedCommit.status, 2, `expected precommit block while loop running, stderr=${blockedCommit.stderr}`);
+      assert.match(blockedCommit.stderr, /running/);
+
+      // While harness check fails, stop_loop_gate must emit decision: "block" with a retry reason.
+      const stopBlocked = runHook('stop_loop_gate.py', { cwd: repoDir }, { cwd: repoDir });
+      assert.equal(stopBlocked.status, 0, `expected stop_loop_gate exit 0, stderr=${stopBlocked.stderr}`);
+      const outBlocked = JSON.parse(stopBlocked.stdout);
+      assert.equal(outBlocked.decision, 'block', `expected decision=block, got: ${stopBlocked.stdout}`);
+      assert.ok(typeof outBlocked.reason === 'string' && outBlocked.reason.trim().length > 0);
+
+      // Fix the harness check to exit 0, then stop_loop_gate must report ready_to_finalize.
+      writeCheckExit(0);
+      const stopReady = runHook('stop_loop_gate.py', { cwd: repoDir }, { cwd: repoDir });
+      assert.equal(stopReady.status, 0, `expected stop_loop_gate exit 0 on pass, stderr=${stopReady.stderr}`);
+      const outReady = JSON.parse(stopReady.stdout);
+      assert.equal(outReady.decision, undefined, `expected no block decision on pass, got: ${stopReady.stdout}`);
+      assert.match(outReady.systemMessage, /ready_to_finalize/);
+    } finally {
+      rmSync(repoDir, { recursive: true, force: true });
     }
   });
 });

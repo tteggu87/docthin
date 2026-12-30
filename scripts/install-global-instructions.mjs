@@ -17,6 +17,7 @@ export const WORKFLOW_BLOCK = [
   '  1. Before editing: if `repo_docs.py` is available, run `orient --paths` to inspect structure and `matched_lessons`.',
   '  2. After editing: run `impact` and `verify --impacted` (use `loop` on repeated failures).',
   '  3. Before done: run `sip` / `review-packet` (or `@agent-docthin:repo-docs-reviewer` in Claude Code), then `gate --finalize` and `gate --verify-finalized`.',
+  '- Upstream handoff mapping (for unpatched Paperthin skills): `ssotize` -> `repo_docs.py drift`, `dedash`/`dedot` -> inline editing, `paperthin:scopechk` -> local `scopechk`.',
   END_MARKER,
 ].join('\n');
 

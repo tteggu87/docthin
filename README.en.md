@@ -84,7 +84,7 @@ All 21 skills use the standard flat `skills/<skill-name>/SKILL.md` layout compat
 
 ## Install & usage
 
-Clone the repository and load it directly as a plugin (`.claude-plugin/plugin.json`, `.cursor-plugin/plugin.json`, and Codex `agents/openai.yaml` are all synced):
+Clone the repository and load it directly as a plugin (`.claude-plugin/plugin.json`, `.cursor-plugin/plugin.json`, and Codex `agents/openai.yaml` for the 20 Paperthin-derived skills are all synced; the bundled `repo-docs-intelligence-bootstrap` skill uses `SKILL.md`):
 
 ```bash
 git clone https://github.com/tteggu87/docthin.git
@@ -110,12 +110,12 @@ Loading `docthin` as a Claude Code plugin automatically registers zero-noise loc
 
 CLI resolution order (`hooks/_locate.py`): `REPO_DOCS_CLI` env → repo-local `.agents/skills/repo-docs-intelligence-bootstrap/scripts/repo_docs.py` → **plugin-bundled `${CLAUDE_PLUGIN_ROOT}/skills/repo-docs-intelligence-bootstrap/scripts/repo_docs.py`** → user-global (`~/.claude`, `~/.codex`).
 
-- **`hooks/session_orient.py` (`SessionStart`, `timeout: 15s`)**: On startup, resume, clear, or compact in `repo-docs` repos, injects workflow rules (omitted if `~/.claude/CLAUDE.md` already has `<!-- docthin:start -->`), resolved `repo_docs.py` CLI path, and active loop / finalize receipt state.
+- **`hooks/session_orient.py` (`SessionStart`, `timeout: 15s`)**: On startup, resume, clear, or compact in `repo-docs` repos, injects workflow rules plus the upstream Paperthin handoff mapping (omitted if `~/.claude/CLAUDE.md` already has `<!-- docthin:start -->`), resolved `repo_docs.py` CLI path, and active loop / finalize receipt metadata.
 - **`hooks/stop_loop_gate.py` (`Stop`, `timeout: 130s`)**: Runs `repo_docs.py loop step --verify-impacted` only when `state/repo_docs_loop.json` is `running` (blocks with `retry_context` on exit `4`, yields for human `steer` on `stuck_loop` exit `6` or when `stop_hook_active` hits `max_rounds` / stalls while still blocked).
 - **`hooks/precommit_gate.py` (`PreToolUse` on `Bash`, `timeout: 100s`)**: Parses shell segments (multiline, global flags, chained `cd`, and `git -C` target directories) — allows inline, combined-flag (`-am`), and HEREDOC `wip:`, `[skip-gate]`, and `fast_path` commits, while enforcing a fresh `gate --verify-finalized` receipt on `full_gate` changes or active loops.
 - **`agents/repo-docs-reviewer.md`**: Independent reviewer subagent (`@agent-docthin:repo-docs-reviewer`) blocking direct file-write tools (`Edit`, `Write`, `NotebookEdit`) via `disallowedTools` and restricting `Bash` to read-only commands by policy when auditing `repo_docs.py review-packet` before `gate --finalize`.
 
-Zero runtime dependencies (Node.js 20+ and Python 3 stdlib for hooks): `npm run check` validates all 21 skills, trigger windows, invocation parity, bundled `repo-docs` tree hash integrity (`UPSTREAM.json`), manifest sync, DAG acyclicity, and plugin hooks/agents; `npm test` runs all 103 bundled tests (`skills` + `hooks` + `scripts`).
+Zero runtime dependencies (Node.js 20+ and Python 3 stdlib for hooks): `npm run check` validates all 21 skills, trigger windows, invocation parity, bundled `repo-docs` tree hash integrity (`UPSTREAM.json`), manifest sync, DAG acyclicity, and plugin hooks/agents; `npm test` runs all 107 bundled tests (`skills` + `hooks` + `scripts`, including real bundled `repo_docs.py` E2E smoke tests).
 
 ---
 
