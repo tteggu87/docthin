@@ -28,8 +28,8 @@ def read_hook_input():
         return {}
 
 
-def resolve_project_dir(hook_input):
-    """Resolve target repository root from hook payload or Claude env vars."""
+def resolve_cwd(hook_input):
+    """Resolve raw working directory from hook payload or Claude env vars."""
     for candidate in (
         hook_input.get("cwd"),
         os.environ.get("CLAUDE_PROJECT_DIR"),
@@ -38,6 +38,22 @@ def resolve_project_dir(hook_input):
         if candidate and os.path.isdir(candidate):
             return Path(candidate).resolve()
     return Path.cwd().resolve()
+
+
+def find_repo_root(start_dir):
+    """Walk up from start_dir to locate the enclosing Git root without spawning git."""
+    path = Path(start_dir).resolve()
+    if path.is_file():
+        path = path.parent
+    for candidate in (path, *path.parents):
+        if (candidate / ".git").exists():
+            return candidate
+    return path
+
+
+def resolve_project_dir(hook_input):
+    """Resolve target repository root from hook payload or Claude env vars."""
+    return find_repo_root(resolve_cwd(hook_input))
 
 
 def is_repo_docs_project(project_dir):

@@ -17,7 +17,11 @@ function isPython3(cmd) {
   const probe = spawnSync(
     cmd,
     ['-S', '-c', 'import sys; sys.exit(0 if sys.version_info[0] >= 3 else 1)'],
-    { encoding: 'utf8', windowsHide: true }
+    {
+      encoding: 'utf8',
+      windowsHide: true,
+      env: { ...process.env, PYTHONUTF8: '1', PYTHONIOENCODING: 'utf-8' },
+    }
   );
   return !probe.error && probe.status === 0;
 }
@@ -36,10 +40,17 @@ const candidates =
 
 for (const [cmd, args, needsVersionCheck] of candidates) {
   if (needsVersionCheck && !isPython3(cmd)) continue;
+  const pythonCmd = cmd === 'py' ? 'py -3' : cmd;
   const res = spawnSync(cmd, args, {
     input: stdin,
     encoding: 'utf8',
     windowsHide: true,
+    env: {
+      ...process.env,
+      PYTHONUTF8: '1',
+      PYTHONIOENCODING: 'utf-8',
+      DOCTHIN_PYTHON_CMD: pythonCmd,
+    },
   });
   if (res.error) continue;
   // On Windows, the Microsoft Store python3 alias exits 9009 with no stdout.

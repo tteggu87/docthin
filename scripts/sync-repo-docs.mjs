@@ -9,12 +9,13 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -77,9 +78,25 @@ function isSkillDir(dir) {
   );
 }
 
-function resolveSource(explicitSource) {
+function matchSource(raw) {
+  const candidate = resolve(raw);
+  const nested = join(candidate, SKILL_REL_IN_REPO);
+  if (isSkillDir(nested)) {
+    return { skillDir: nested, repoRoot: candidate };
+  }
+  if (isSkillDir(candidate)) {
+    return { skillDir: candidate, repoRoot: null };
+  }
+  return null;
+}
+
+export function resolveSource(explicitSource) {
+  // Treat an explicit --source as authoritative; never silently fall back to autodiscovery.
+  if (explicitSource) {
+    return matchSource(explicitSource);
+  }
+
   const candidates = [];
-  if (explicitSource) candidates.push(explicitSource);
   if (process.env.DOCTOLOGY_DIR) candidates.push(process.env.DOCTOLOGY_DIR);
   const home = homedir();
   candidates.push(
@@ -91,16 +108,40 @@ function resolveSource(explicitSource) {
   );
 
   for (const raw of candidates) {
-    const candidate = resolve(raw);
-    const nested = join(candidate, SKILL_REL_IN_REPO);
-    if (isSkillDir(nested)) {
-      return { skillDir: nested, repoRoot: candidate };
-    }
-    if (isSkillDir(candidate)) {
-      return { skillDir: candidate, repoRoot: null };
-    }
+    const matched = matchSource(raw);
+    if (matched) return matched;
   }
   return null;
+}
+
+function realOrResolved(p) {
+  const abs = resolve(p);
+  const tail = [];
+  let cur = abs;
+  while (!existsSync(cur)) {
+    const parent = dirname(cur);
+    if (parent === cur) break;
+    tail.unshift(basename(cur));
+    cur = parent;
+  }
+  try {
+    const base = existsSync(cur) ? realpathSync(cur) : cur;
+    return tail.length > 0 ? join(base, ...tail) : base;
+  } catch {
+    return abs;
+  }
+}
+
+export function pathsOverlap(a, b) {
+  const ra = realOrResolved(a);
+  const rb = realOrResolved(b);
+  if (ra === rb) return true;
+  const relAB = relative(ra, rb);
+  const relBA = relative(rb, ra);
+  return (
+    (relAB !== '' && !relAB.startsWith('..') && !isAbsolute(relAB)) ||
+    (relBA !== '' && !relBA.startsWith('..') && !isAbsolute(relBA))
+  );
 }
 
 function gitOutput(cwd, args) {
@@ -111,7 +152,7 @@ function gitOutput(cwd, args) {
   return out || null;
 }
 
-function collectFiles(baseDir) {
+export function collectFiles(baseDir) {
   const files = [];
   function walk(dir) {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -132,7 +173,7 @@ function collectFiles(baseDir) {
   return files.sort((a, b) => a.rel.localeCompare(b.rel));
 }
 
-function hashTree(files) {
+export function hashTree(files) {
   const h = createHash('sha256');
   for (const f of files) {
     h.update(f.rel);
@@ -143,67 +184,84 @@ function hashTree(files) {
   return h.digest('hex');
 }
 
-const opts = parseArgs(process.argv.slice(2));
-const resolved = resolveSource(opts.source);
-if (!resolved) {
-  console.error(
-    'Could not locate DocTology repo-docs-intelligence-bootstrap. Pass --source <path> or set DOCTOLOGY_DIR.'
-  );
-  process.exit(2);
-}
-
-const srcFiles = collectFiles(resolved.skillDir);
-const srcHash = hashTree(srcFiles);
-const dstFiles = collectFiles(opts.target);
-const dstHash = dstFiles.length > 0 ? hashTree(dstFiles) : null;
-
-const commit = opts.commit || gitOutput(resolved.repoRoot, ['rev-parse', 'HEAD']);
-const skillCommit =
-  opts.skillCommit ||
-  gitOutput(resolved.repoRoot, ['log', '-n', '1', '--format=%H', '--', '.agents/skills/repo-docs-intelligence-bootstrap']);
-
-if (opts.check) {
-  if (srcHash !== dstHash) {
-    console.error(`drift detected: target (${dstHash || 'missing'}) != source (${srcHash})`);
-    process.exit(1);
+function main() {
+  const opts = parseArgs(process.argv.slice(2));
+  const resolved = resolveSource(opts.source);
+  if (!resolved) {
+    if (opts.source) {
+      console.error(`Invalid --source "${opts.source}": repo-docs-intelligence-bootstrap not found.`);
+    } else {
+      console.error(
+        'Could not locate DocTology repo-docs-intelligence-bootstrap. Pass --source <path> or set DOCTOLOGY_DIR.'
+      );
+    }
+    process.exit(2);
   }
-  console.log(`sync-repo-docs ok: ${srcFiles.length} files match (${srcHash.slice(0, 12)})`);
-  process.exit(0);
-}
 
-if (opts.dryRun) {
+  const srcFiles = collectFiles(resolved.skillDir);
+  const srcHash = hashTree(srcFiles);
+  const dstFiles = collectFiles(opts.target);
+  const dstHash = dstFiles.length > 0 ? hashTree(dstFiles) : null;
+
+  const commit = opts.commit || gitOutput(resolved.repoRoot, ['rev-parse', 'HEAD']);
+  const skillCommit =
+    opts.skillCommit ||
+    gitOutput(resolved.repoRoot, ['log', '-n', '1', '--format=%H', '--', '.agents/skills/repo-docs-intelligence-bootstrap']);
+
+  if (opts.check) {
+    if (srcHash !== dstHash) {
+      console.error(`drift detected: target (${dstHash || 'missing'}) != source (${srcHash})`);
+      process.exit(1);
+    }
+    console.log(`sync-repo-docs ok: ${srcFiles.length} files match (${srcHash.slice(0, 12)})`);
+    process.exit(0);
+  }
+
+  if (pathsOverlap(resolved.skillDir, opts.target)) {
+    console.error(
+      `Refusing to sync overlapping source (${resolved.skillDir}) and target (${opts.target}) directories.`
+    );
+    process.exit(2);
+  }
+
+  if (opts.dryRun) {
+    console.log(
+      `[dry-run] would sync ${srcFiles.length} files into ${relative(ROOT, opts.target) || opts.target} (sha256=${srcHash.slice(0, 12)}, changed=${srcHash !== dstHash})`
+    );
+    process.exit(0);
+  }
+
+  rmSync(opts.target, { recursive: true, force: true });
+  mkdirSync(opts.target, { recursive: true });
+
+  for (const f of srcFiles) {
+    const dest = join(opts.target, f.rel);
+    mkdirSync(dirname(dest), { recursive: true });
+    copyFileSync(f.full, dest);
+    const mode = statSync(f.full).mode & 0o777;
+    if (f.rel.startsWith('scripts/') && (f.rel.endsWith('.py') || f.rel.endsWith('.sh'))) {
+      chmodSync(dest, mode & 0o111 ? 0o755 : 0o644);
+    } else {
+      chmodSync(dest, 0o644);
+    }
+  }
+
+  const upstreamMeta = {
+    repository: 'https://github.com/tteggu87/DocTology',
+    skill_path: '.agents/skills/repo-docs-intelligence-bootstrap',
+    commit: commit || null,
+    skill_commit: skillCommit || null,
+    excluded: ['evals', '__pycache__', '.DS_Store'],
+    file_count: srcFiles.length,
+    tree_sha256: srcHash,
+  };
+  writeFileSync(join(opts.target, 'UPSTREAM.json'), `${JSON.stringify(upstreamMeta, null, 2)}\n`, 'utf8');
+
   console.log(
-    `[dry-run] would sync ${srcFiles.length} files into ${relative(ROOT, opts.target) || opts.target} (sha256=${srcHash.slice(0, 12)}, changed=${srcHash !== dstHash})`
+    `synced ${SKILL_NAME}: ${srcFiles.length} files (sha256=${srcHash.slice(0, 12)}, skill_commit=${(skillCommit || 'unknown').slice(0, 12)})`
   );
-  process.exit(0);
 }
 
-rmSync(opts.target, { recursive: true, force: true });
-mkdirSync(opts.target, { recursive: true });
-
-for (const f of srcFiles) {
-  const dest = join(opts.target, f.rel);
-  mkdirSync(dirname(dest), { recursive: true });
-  copyFileSync(f.full, dest);
-  const mode = statSync(f.full).mode & 0o777;
-  if (f.rel.startsWith('scripts/') && (f.rel.endsWith('.py') || f.rel.endsWith('.sh'))) {
-    chmodSync(dest, mode & 0o111 ? 0o755 : 0o644);
-  } else {
-    chmodSync(dest, 0o644);
-  }
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main();
 }
-
-const upstreamMeta = {
-  repository: 'https://github.com/tteggu87/DocTology',
-  skill_path: '.agents/skills/repo-docs-intelligence-bootstrap',
-  commit: commit || null,
-  skill_commit: skillCommit || null,
-  excluded: ['evals', '__pycache__', '.DS_Store'],
-  file_count: srcFiles.length,
-  tree_sha256: srcHash,
-};
-writeFileSync(join(opts.target, 'UPSTREAM.json'), `${JSON.stringify(upstreamMeta, null, 2)}\n`, 'utf8');
-
-console.log(
-  `synced ${SKILL_NAME}: ${srcFiles.length} files (sha256=${srcHash.slice(0, 12)}, skill_commit=${(skillCommit || 'unknown').slice(0, 12)})`
-);

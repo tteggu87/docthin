@@ -2,6 +2,7 @@
 // Zero-dependency validator for docthin skills, manifests, invocation parity, call DAG, hooks, and agents.
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { join, posix } from 'node:path';
+import { collectFiles, hashTree } from './sync-repo-docs.mjs';
 
 const ROOT = process.cwd();
 const REQUIRED_SECTIONS = ['Goal', 'Workflow', 'Rules', 'Verification'];
@@ -83,6 +84,21 @@ for (const s of skills) {
         const meta = JSON.parse(readFileSync(upstreamPath, 'utf8'));
         if (!meta.repository || !meta.tree_sha256 || !meta.file_count) {
           fail(`${s.rel}/UPSTREAM.json`, 'missing required sync metadata (repository, tree_sha256, file_count)');
+        } else {
+          const actualFiles = collectFiles(join(ROOT, s.rel));
+          const actualHash = hashTree(actualFiles);
+          if (actualFiles.length !== meta.file_count) {
+            fail(
+              `${s.rel}/UPSTREAM.json`,
+              `file_count mismatch: recorded ${meta.file_count}, actual ${actualFiles.length}`
+            );
+          }
+          if (actualHash !== meta.tree_sha256) {
+            fail(
+              `${s.rel}/UPSTREAM.json`,
+              `tree_sha256 mismatch: recorded ${meta.tree_sha256.slice(0, 12)}, actual ${actualHash.slice(0, 12)} (re-run npm run sync:repo-docs)`
+            );
+          }
         }
       } catch (err) {
         fail(`${s.rel}/UPSTREAM.json`, `invalid JSON: ${err.message}`);

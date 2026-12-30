@@ -302,7 +302,7 @@ def find_gated_git_commits(command, base_dir):
             if not c_path:
                 continue
             target_dir = (target_dir / Path(c_path).expanduser()).resolve()
-        targets.append(target_dir)
+        targets.append(_locate.find_repo_root(target_dir))
     return targets
 
 
@@ -378,7 +378,7 @@ def main():
 
     tool_input = hook_input.get("tool_input") or {}
     command = tool_input.get("command") if isinstance(tool_input, dict) else ""
-    base_dir = _locate.resolve_project_dir(hook_input)
+    base_dir = _locate.resolve_cwd(hook_input)
     targets = find_gated_git_commits(command, base_dir)
     if not targets:
         return 0

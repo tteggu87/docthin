@@ -311,9 +311,13 @@ describe('docthin Claude Code hooks', () => {
     }
   });
 
-  it('precommit_gate resolves git -C target directories instead of blindly using cwd', () => {
+  it('precommit_gate resolves git -C target directories (including subdirs inside a git repo) instead of blindly using cwd', () => {
     const repoDocsDir = makeTempRepo({ withRepoDocs: true, prefix: 'docthin repo docs ' });
     const plainDir = makeTempRepo({ withRepoDocs: false, prefix: 'docthin plain repo ' });
+    mkdirSync(join(repoDocsDir, '.git'), { recursive: true });
+    const subDir = join(repoDocsDir, 'src', 'nested');
+    mkdirSync(subDir, { recursive: true });
+    mkdirSync(join(plainDir, '.git'), { recursive: true });
     try {
       const cliStale = makeMockCli(
         repoDocsDir,
@@ -348,6 +352,20 @@ describe('docthin Claude Code hooks', () => {
       );
       assert.equal(blockRepoDocs.status, 2, 'expected block for repo-docs -C target');
       assert.match(blockRepoDocs.stderr, /stale_receipt/);
+
+      // Committing via `git -C src commit` or from a nested subdir cwd MUST resolve up to the .git root and block.
+      for (const [cwd, command] of [
+        [repoDocsDir, 'git -C src commit -m "feat: subdir -C"'],
+        [subDir, 'git commit -m "feat: nested cwd"'],
+      ]) {
+        const blockSubdir = runHook(
+          'precommit_gate.py',
+          { cwd, tool_name: 'Bash', tool_input: { command } },
+          { cwd, env: { REPO_DOCS_CLI: cliStale } }
+        );
+        assert.equal(blockSubdir.status, 2, `expected block for subdir case (${command})`);
+        assert.match(blockSubdir.stderr, /stale_receipt/);
+      }
     } finally {
       rmSync(repoDocsDir, { recursive: true, force: true });
       rmSync(plainDir, { recursive: true, force: true });
@@ -484,6 +502,61 @@ describe('docthin Claude Code hooks', () => {
       rmSync(dirFull, { recursive: true, force: true });
       rmSync(dirHarnessOnly, { recursive: true, force: true });
       rmSync(dirLocalCli, { recursive: true, force: true });
+    }
+  });
+
+  it('hooks/run.mjs enforces UTF-8 pipes for non-ASCII output and session_orient reflects DOCTHIN_PYTHON_CMD', () => {
+    const dir = makeTempRepo({
+      withRepoDocs: true,
+      prefix: 'docthin-한글-',
+      loopState: { loop_state: 'running', goal: '한글 루프 검증', rounds_used: 1, max_rounds: 3 },
+    });
+    const claudeMdMissing = join(dir, 'missing-CLAUDE.md');
+    try {
+      const resUtf8 = runHook(
+        'session_orient.py',
+        { cwd: dir },
+        { cwd: dir, env: { PYTHONIOENCODING: 'cp1252', DOCTHIN_CLAUDE_MD: claudeMdMissing } }
+      );
+      assert.equal(resUtf8.status, 0, `expected UTF-8 pass under cp1252 parent env, stderr=${resUtf8.stderr}`);
+      assert.match(resUtf8.stdout, /한글 루프 검증/);
+
+      const pyCandidates =
+        process.platform === 'win32'
+          ? [
+              ['py', ['-3', '-S', join(HOOKS_DIR, 'session_orient.py')]],
+              ['python', ['-S', join(HOOKS_DIR, 'session_orient.py')]],
+              ['python3', ['-S', join(HOOKS_DIR, 'session_orient.py')]],
+            ]
+          : [
+              ['python3', ['-S', join(HOOKS_DIR, 'session_orient.py')]],
+              ['python', ['-S', join(HOOKS_DIR, 'session_orient.py')]],
+            ];
+      let pyDirect = null;
+      for (const [cmd, args] of pyCandidates) {
+        const res = spawnSync(cmd, args, {
+          input: JSON.stringify({ cwd: dir }),
+          cwd: dir,
+          env: {
+            ...process.env,
+            PYTHONUTF8: '1',
+            PYTHONIOENCODING: 'utf-8',
+            DOCTHIN_PYTHON_CMD: 'py -3',
+            DOCTHIN_CLAUDE_MD: claudeMdMissing,
+          },
+          encoding: 'utf8',
+          windowsHide: true,
+        });
+        if (!res.error && !(process.platform === 'win32' && res.status === 9009 && !res.stdout)) {
+          pyDirect = res;
+          break;
+        }
+      }
+      assert.ok(pyDirect, 'expected a working Python 3 runtime');
+      assert.equal(pyDirect.status, 0, pyDirect.stderr);
+      assert.match(pyDirect.stdout, /\[docthin \/ repo-docs\] CLI: py -3 -S "/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Claude Code SessionStart hook: injects Repo Docs workflow rules and live loop/receipt state."""
+import os
 import sys
 from pathlib import Path
 
@@ -38,8 +39,9 @@ def main():
 
     cli_path = _locate.find_repo_docs_cli(project_dir)
     if cli_path:
+        py_cmd = os.environ.get("DOCTHIN_PYTHON_CMD") or ("python" if os.name == "nt" else "python3")
         lines.append(
-            f'[docthin / repo-docs] CLI: python3 -S "{cli_path}" --repo-root . <command>'
+            f'[docthin / repo-docs] CLI: {py_cmd} -S "{cli_path}" --repo-root . <command>'
         )
 
     loop_state = _locate.read_loop_state(project_dir)

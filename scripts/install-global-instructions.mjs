@@ -25,29 +25,49 @@ const BLOCK_RE = new RegExp(
 );
 
 export function applyBlock(existingText, { uninstall = false } = {}) {
-  const normalized = (existingText || '').replace(/\r\n/g, '\n');
-  const hasBlock = BLOCK_RE.test(normalized);
+  const raw = existingText || '';
+  const eol = raw.includes('\r\n') ? '\r\n' : '\n';
+  const block = WORKFLOW_BLOCK.replace(/\n/g, eol);
+  const match = BLOCK_RE.exec(raw);
 
   if (uninstall) {
-    if (!hasBlock) return { text: normalized, action: 'unchanged' };
-    const stripped = normalized
-      .replace(BLOCK_RE, '')
-      .replace(/\n{3,}/g, '\n\n')
-      .trim();
-    return { text: stripped ? `${stripped}\n` : '', action: 'removed' };
+    if (!match) return { text: raw, action: 'unchanged' };
+    const before = raw.slice(0, match.index);
+    const after = raw.slice(match.index + match[0].length);
+    const afterClean = after.replace(/^\r?\n/, '');
+
+    let next;
+    if (before.length > 0 && afterClean.length > 0) {
+      // Remove only the single blank-line separator adjacent to the removed block.
+      next = /\r?\n$/.test(before) && /^\r?\n/.test(afterClean)
+        ? before + afterClean.replace(/^\r?\n/, '')
+        : before + afterClean;
+    } else if (before.length > 0) {
+      // Block was at the end: collapse only the one blank line added before it, preserving indentation/EOF.
+      next = before.replace(/\r?\n(\r?\n)$/, '$1');
+    } else if (afterClean.length > 0) {
+      // Block was at the start: strip only the one blank line added after it.
+      next = afterClean.replace(/^\r?\n/, '');
+    } else {
+      next = '';
+    }
+    return { text: next, action: 'removed' };
   }
 
-  if (hasBlock) {
-    const updated = normalized.replace(BLOCK_RE, WORKFLOW_BLOCK);
+  if (match) {
+    const updated = raw.slice(0, match.index) + block + raw.slice(match.index + match[0].length);
     return {
-      text: updated.endsWith('\n') ? updated : `${updated}\n`,
-      action: updated === normalized ? 'unchanged' : 'updated',
+      text: updated,
+      action: updated === raw ? 'unchanged' : 'updated',
     };
   }
 
-  const trimmed = normalized.trimEnd();
-  const next = trimmed ? `${trimmed}\n\n${WORKFLOW_BLOCK}\n` : `${WORKFLOW_BLOCK}\n`;
-  return { text: next, action: 'installed' };
+  if (raw.length === 0) {
+    return { text: `${block}${eol}`, action: 'installed' };
+  }
+
+  const sep = /\r?\n\r?\n$/.test(raw) ? '' : /\r?\n$/.test(raw) ? eol : `${eol}${eol}`;
+  return { text: `${raw}${sep}${block}${eol}`, action: 'installed' };
 }
 
 function parseArgs(argv) {

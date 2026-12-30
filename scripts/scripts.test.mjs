@@ -40,6 +40,16 @@ describe('docthin maintenance & installer scripts', () => {
 
     const noopRemove = applyBlock('# Plain file\n', { uninstall: true });
     assert.equal(noopRemove.action, 'unchanged');
+
+    // Preserves leading indentation, multi-blank-line spacing, and CRLF line endings outside the block.
+    const indentedCrlf = '    Keep this literal.\r\n\r\n\r\n# Keep Spacing\r\n';
+    const instCrlf = applyBlock(indentedCrlf);
+    assert.equal(instCrlf.action, 'installed');
+    assert.ok(instCrlf.text.includes('\r\n'));
+    assert.equal(applyBlock(instCrlf.text).action, 'unchanged');
+    const uninstCrlf = applyBlock(instCrlf.text, { uninstall: true });
+    assert.equal(uninstCrlf.action, 'removed');
+    assert.equal(uninstCrlf.text, indentedCrlf);
   });
 
   it('install-global-instructions CLI patches and uninstalls both Claude and Codex files idempotently', () => {
@@ -166,6 +176,19 @@ describe('docthin maintenance & installer scripts', () => {
       const checkDrift = runNode('sync-repo-docs.mjs', ['--source', fakeDoctology, '--target', target, '--check']);
       assert.equal(checkDrift.status, 1);
       assert.match(checkDrift.stderr, /drift detected/);
+
+      // Rejects mistyped explicit --source instead of silently falling back to autodiscovery.
+      const badSource = runNode('sync-repo-docs.mjs', ['--source', join(dir, 'does-not-exist'), '--target', target]);
+      assert.equal(badSource.status, 2);
+      assert.match(badSource.stderr, /Invalid --source/);
+
+      // Rejects overlapping source and target without deleting source files.
+      for (const badTarget of [skillSrc, join(skillSrc, 'nested'), fakeDoctology]) {
+        const overlap = runNode('sync-repo-docs.mjs', ['--source', fakeDoctology, '--target', badTarget]);
+        assert.equal(overlap.status, 2, `expected overlap rejection for target ${badTarget}`);
+        assert.match(overlap.stderr, /Refusing to sync overlapping/);
+        assert.equal(existsSync(join(skillSrc, 'scripts', 'repo_docs.py')), true);
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
